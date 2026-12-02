@@ -232,6 +232,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/ix-route/pause", h.ixRoutePause)
 	mux.HandleFunc("/api/v1/ix-route/resume", h.ixRouteResume)
 	mux.HandleFunc("/api/v1/ix-route/delete", h.ixRouteDelete)
+	mux.HandleFunc("/api/v1/ix-route/reset-flow", h.ixRouteResetFlow)
 	mux.HandleFunc("/api/v1/ix-route/reconcile", h.ixRouteReconcile)
 	mux.HandleFunc("/api/v1/ix-route/diagnose", h.ixRouteDiagnose)
 	mux.HandleFunc("/api/v1/ix-route/diagnosis/latest", h.ixRouteDiagnosisLatest)
@@ -262,6 +263,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/forward/pause", h.forwardPause)
 	mux.HandleFunc("/api/v1/forward/resume", h.forwardResume)
 	mux.HandleFunc("/api/v1/forward/reset-flow", h.forwardResetFlow)
+	mux.HandleFunc("/api/v1/traffic/reset-all", h.trafficResetAll)
 	mux.HandleFunc("/api/v1/forward/diagnose", h.forwardDiagnose)
 	mux.HandleFunc("/api/v1/forward/diagnose/stream", h.forwardDiagnoseStream)
 	mux.HandleFunc("/api/v1/forward/update-order", h.forwardUpdateOrder)
@@ -1266,6 +1268,12 @@ func (h *Handler) userPackage(w http.ResponseWriter, r *http.Request) {
 
 	sort.Slice(stats, func(i, j int) bool { return stats[i].ID < stats[j].ID })
 
+	trafficSummary, err := h.repo.GetTrafficSummary(userID, claims.RoleID == 0)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+
 	tunnelOut := make([]map[string]interface{}, 0, len(tunnels))
 	for _, t := range tunnels {
 		item := map[string]interface{}{
@@ -1337,6 +1345,7 @@ func (h *Handler) userPackage(w http.ResponseWriter, r *http.Request) {
 		"tunnelPermissions": tunnelOut,
 		"forwards":          forwardOut,
 		"statisticsFlows":   stats,
+		"trafficSummary":    trafficSummary,
 	}
 
 	response.WriteJSON(w, response.OK(payload))

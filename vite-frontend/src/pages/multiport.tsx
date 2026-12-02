@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Route as RouteIcon,
+  RotateCcw,
   RotateCw,
   Settings2,
   Trash2,
@@ -27,6 +28,7 @@ import {
   getNodeList,
   pauseIXRoute,
   reconcileIXRoute,
+  resetIXRouteFlow,
   resumeIXRoute,
   updateIXPathProfile,
   updateIXRoute,
@@ -138,6 +140,7 @@ export default function MultiportPage() {
     null,
   );
   const [deleteRoute, setDeleteRoute] = useState<IXRouteApiItem | null>(null);
+  const [resetRoute, setResetRoute] = useState<IXRouteApiItem | null>(null);
   const [diagnosisRoute, setDiagnosisRoute] = useState<IXRouteApiItem | null>(
     null,
   );
@@ -479,6 +482,28 @@ export default function MultiportPage() {
     await loadAll();
   };
 
+  const confirmResetRouteFlow = async () => {
+    if (!resetRoute) return;
+    setBusyRouteId(resetRoute.id);
+    const response = await resetIXRouteFlow(resetRoute.id);
+
+    setBusyRouteId(0);
+    if (response.code !== 0) {
+      toast.error(response.msg || "流量重置失败");
+
+      return;
+    }
+    setRoutes((current) =>
+      current.map((route) =>
+        route.id === resetRoute.id
+          ? { ...route, inFlow: 0, outFlow: 0 }
+          : route,
+      ),
+    );
+    setResetRoute(null);
+    toast.success("流量已重置");
+  };
+
   const confirmDeletePath = async () => {
     if (!deletePath) return;
     setSaving(true);
@@ -722,6 +747,22 @@ export default function MultiportPage() {
                               <div className="text-default-500">
                                 {formatTraffic(route.inFlow + route.outFlow)}
                               </div>
+                              <Button
+                                className="mt-1 h-7 min-w-0 px-2 text-xs"
+                                isDisabled={route.inFlow + route.outFlow <= 0}
+                                isLoading={
+                                  busyRouteId === route.id &&
+                                  resetRoute?.id === route.id
+                                }
+                                size="sm"
+                                startContent={
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                }
+                                variant="light"
+                                onPress={() => setResetRoute(route)}
+                              >
+                                重置流量
+                              </Button>
                               {route.lastError && (
                                 <div className="mt-1 text-danger break-words">
                                   {route.lastError}
@@ -1142,6 +1183,38 @@ export default function MultiportPage() {
               onPress={() => void runDiagnosis()}
             >
               开始探测
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(resetRoute)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && busyRouteId !== resetRoute?.id) setResetRoute(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>确认重置</ModalHeader>
+          <ModalBody>
+            确认重置这条业务的累计流量？该操作不会删除业务配置。
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={busyRouteId === resetRoute?.id}
+              variant="light"
+              onPress={() => setResetRoute(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={busyRouteId === resetRoute?.id}
+              onPress={() => void confirmResetRouteFlow()}
+            >
+              确认重置
             </Button>
           </ModalFooter>
         </ModalContent>

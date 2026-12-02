@@ -942,7 +942,8 @@ const SortableTableRow = ({
             className="bg-secondary/10 text-secondary hover:bg-secondary/20"
             isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
             size="sm"
-            title="流量清零"
+            aria-label="重置流量"
+            title="重置流量"
             onPress={() => handleResetFlow(forward)}
           >
             <svg
@@ -1191,7 +1192,8 @@ const SortableCompactTableRow = ({
             className="bg-secondary/10 text-secondary hover:bg-secondary/20"
             isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
             size="sm"
-            title="流量清零"
+            aria-label="重置流量"
+            title="重置流量"
             onPress={() => handleResetFlow(forward)}
           >
             <svg
@@ -2289,17 +2291,17 @@ export default function ForwardPage() {
       const res = await resetForwardFlow(forwardToResetFlow.id);
 
       if (res.code !== 0) {
-        toast.error(res.msg || "流量清零失败");
+        toast.error(res.msg || "流量重置失败");
 
         return;
       }
 
-      toast.success("规则流量已清零");
+      toast.success("流量已重置");
       setResetFlowModalOpen(false);
       setForwardToResetFlow(null);
       await refreshForwardList(false);
     } catch {
-      toast.error("流量清零失败");
+      toast.error("流量重置失败");
     } finally {
       setResetFlowLoading(false);
     }
@@ -4106,6 +4108,7 @@ export default function ForwardPage() {
               color="secondary"
               isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
               size="sm"
+              aria-label="重置流量"
               startContent={
                 <svg
                   aria-hidden="true"
@@ -4125,7 +4128,7 @@ export default function ForwardPage() {
               variant="flat"
               onPress={() => handleResetFlow(forward)}
             >
-              清零
+              重置流量
             </Button>
             <Button
               className="flex-1 min-h-8"
@@ -5298,7 +5301,7 @@ export default function ForwardPage() {
         </ModalContent>
       </Modal>
 
-      {/* 规则流量清零确认模态框 */}
+      {/* 规则流量重置确认模态框 */}
       <Modal
         backdrop="blur"
         classNames={{
@@ -5315,16 +5318,16 @@ export default function ForwardPage() {
             <>
               <ModalHeader className="flex flex-col gap-1">
                 <h2 className="text-lg font-bold text-secondary">
-                  确认流量清零
+                  确认重置
                 </h2>
               </ModalHeader>
               <ModalBody>
                 <p className="text-default-600">
-                  确定要清零规则{" "}
+                  确认重置规则{" "}
                   <span className="font-semibold text-foreground">
                     &quot;{forwardToResetFlow?.name}&quot;
                   </span>{" "}
-                  当前显示的上传和下载流量吗？
+                  当前显示的累计流量吗？
                 </p>
                 <p className="text-small text-default-500 mt-2">
                   此操作不可撤销，但不会影响用户总流量、用户隧道配额和历史统计。
@@ -5343,7 +5346,7 @@ export default function ForwardPage() {
                   isLoading={resetFlowLoading}
                   onPress={confirmResetFlow}
                 >
-                  确认清零
+                  确认重置
                 </Button>
               </ModalFooter>
             </>

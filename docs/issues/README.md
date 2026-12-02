@@ -52,3 +52,4 @@ Latest release-preparation issues:
 - `DX3FV-0075-publish-v1.0.4-installer.md`
 - `DX3FV-0076-unify-visible-brand-name.md`
 - `DX3FV-0077-forward-update-concurrency.md`
+- `DX3FV-0078-traffic-reset-dashboard-total.md`

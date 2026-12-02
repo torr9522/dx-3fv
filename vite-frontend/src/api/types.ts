@@ -236,7 +236,15 @@ export interface UserPackageInfoApiData {
   tunnelPermissions: UserTunnelPermissionApiItem[];
   forwards: ForwardApiItem[];
   statisticsFlows: StatisticsFlowApiItem[];
+  trafficSummary: TrafficSummaryApiData;
   [key: string]: unknown;
+}
+
+export interface TrafficSummaryApiData {
+  singlePortFlow: number;
+  tunnelFlow: number;
+  multiportFlow: number;
+  totalFlow: number;
 }
 
 export interface BatchOperationResult {

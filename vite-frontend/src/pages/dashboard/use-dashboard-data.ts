@@ -1,4 +1,8 @@
-import type { ForwardApiItem, NodeApiItem } from "@/api/types";
+import type {
+  ForwardApiItem,
+  NodeApiItem,
+  TrafficSummaryApiData,
+} from "@/api/types";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
@@ -95,13 +99,22 @@ interface DashboardDataState {
   userTunnels: DashboardUserTunnel[];
   forwardList: DashboardForward[];
   statisticsFlows: DashboardStatisticsFlow[];
+  trafficSummary: TrafficSummaryApiData;
   nodeExpiryReminders: DashboardNodeExpiryItem[];
   isAdmin: boolean;
   announcement: AnnouncementData | null;
   isAnnouncementModalOpen: boolean;
   setIsAnnouncementModalOpen: (isOpen: boolean) => void;
   dismissAnnouncementModal: () => void;
+  refreshDashboardData: () => Promise<void>;
 }
+
+const emptyTrafficSummary = (): TrafficSummaryApiData => ({
+  singlePortFlow: 0,
+  tunnelFlow: 0,
+  multiportFlow: 0,
+  totalFlow: 0,
+});
 
 const checkExpirationNotifications = (
   userInfo: DashboardUserInfo,
@@ -265,6 +278,8 @@ export const useDashboardData = (): DashboardDataState => {
   const [statisticsFlows, setStatisticsFlows] = useState<
     DashboardStatisticsFlow[]
   >([]);
+  const [trafficSummary, setTrafficSummary] =
+    useState<TrafficSummaryApiData>(emptyTrafficSummary);
   const [nodeExpiryReminders, setNodeExpiryReminders] = useState<
     DashboardNodeExpiryItem[]
   >([]);
@@ -283,6 +298,7 @@ export const useDashboardData = (): DashboardDataState => {
       tunnelPermissions?: DashboardUserTunnel[];
       forwards?: ForwardApiItem[];
       statisticsFlows?: DashboardStatisticsFlow[];
+      trafficSummary?: TrafficSummaryApiData;
     }) => {
       const normalizedTunnelPermissions = normalizeTunnelPermissions(
         data.tunnelPermissions || [],
@@ -297,6 +313,7 @@ export const useDashboardData = (): DashboardDataState => {
       setUserTunnels(normalizedTunnelPermissions);
       setForwardList(normalizedForwards);
       setStatisticsFlows(data.statisticsFlows || []);
+      setTrafficSummary(data.trafficSummary || emptyTrafficSummary());
 
       checkExpirationNotifications(
         data.userInfo || ({} as DashboardUserInfo),
@@ -374,6 +391,11 @@ export const useDashboardData = (): DashboardDataState => {
       }
     }
   }, []);
+
+  const refreshDashboardData = useCallback(
+    () => loadPackageData({ silent: true, notifyOnError: true }),
+    [loadPackageData],
+  );
 
   const dismissAnnouncementModal = useCallback(() => {
     setIsAnnouncementModalOpen(false);
@@ -469,11 +491,13 @@ export const useDashboardData = (): DashboardDataState => {
     userTunnels,
     forwardList,
     statisticsFlows,
+    trafficSummary,
     nodeExpiryReminders,
     isAdmin,
     announcement,
     isAnnouncementModalOpen,
     setIsAnnouncementModalOpen,
     dismissAnnouncementModal,
+    refreshDashboardData,
   };
 };

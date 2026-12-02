@@ -3,7 +3,15 @@ import type { ForwardDiagnosisResult } from "@/pages/forward/diagnosis";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
-import { Activity, Pencil, Play, Plus, Square, Trash2 } from "lucide-react";
+import {
+  Activity,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Square,
+  Trash2,
+} from "lucide-react";
 
 import {
   createForward,
@@ -12,6 +20,7 @@ import {
   getForwardList,
   getNodeList,
   pauseForwardService,
+  resetForwardFlow,
   resumeForwardService,
   updateForward,
 } from "@/api";
@@ -99,6 +108,8 @@ export default function SingleForwardPage() {
     null,
   );
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
+  const [resetItem, setResetItem] = useState<DirectForward | null>(null);
+  const [resettingFlow, setResettingFlow] = useState(false);
 
   const nodeById = useMemo(
     () => new Map(nodes.map((node) => [node.id, node])),
@@ -262,6 +273,30 @@ export default function SingleForwardPage() {
     await load();
   };
 
+  const confirmResetFlow = async () => {
+    if (!resetItem) return;
+    setResettingFlow(true);
+    try {
+      const result = await resetForwardFlow(resetItem.id);
+
+      if (result.code !== 0) {
+        throw new Error(result.msg || "流量重置失败");
+      }
+      setItems((current) =>
+        current.map((item) =>
+          item.id === resetItem.id ? { ...item, inFlow: 0, outFlow: 0 } : item,
+        ),
+      );
+      setResetItem(null);
+      toast.success("流量已重置");
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "流量重置失败");
+    } finally {
+      setResettingFlow(false);
+    }
+  };
+
   const runDiagnosis = async (item: DirectForward) => {
     setDiagnosisItem(item);
     setDiagnosisLoading(true);
@@ -354,6 +389,19 @@ export default function SingleForwardPage() {
                         Number(item.inFlow || 0) + Number(item.outFlow || 0),
                       )}
                     </span>
+                    <Button
+                      className="h-7 min-w-0 px-2 text-xs"
+                      isDisabled={
+                        Number(item.inFlow || 0) + Number(item.outFlow || 0) <=
+                        0
+                      }
+                      size="sm"
+                      startContent={<RotateCcw className="h-3.5 w-3.5" />}
+                      variant="light"
+                      onPress={() => setResetItem(item)}
+                    >
+                      重置流量
+                    </Button>
                   </div>
                   <div className="flex justify-end gap-1">
                     <Button
@@ -497,6 +545,38 @@ export default function SingleForwardPage() {
               onPress={() => void submit()}
             >
               {form.id ? "保存修改" : "创建规则"}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(resetItem)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && !resettingFlow) setResetItem(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>确认重置</ModalHeader>
+          <ModalBody>
+            确认重置这条业务的累计流量？该操作不会删除业务配置。
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={resettingFlow}
+              variant="light"
+              onPress={() => setResetItem(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={resettingFlow}
+              onPress={() => void confirmResetFlow()}
+            >
+              确认重置
             </Button>
           </ModalFooter>
         </ModalContent>

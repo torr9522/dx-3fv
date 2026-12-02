@@ -258,6 +258,7 @@ export const resumeForwardService = (forwardId: number) =>
   Network.post("/forward/resume", { id: forwardId });
 export const resetForwardFlow = (forwardId: number) =>
   Network.post("/forward/reset-flow", { id: forwardId });
+export const resetAllTraffic = () => Network.post("/traffic/reset-all", {});
 
 // 转发诊断操作
 export const diagnoseForward = (forwardId: number) =>
@@ -802,6 +803,8 @@ export const deleteIXRoute = (id: number) =>
     { id },
     { timeout: 120_000 },
   );
+export const resetIXRouteFlow = (id: number) =>
+  Network.post("/ix-route/reset-flow", { id });
 export const reconcileIXRoute = (id: number) =>
   Network.post<IXRouteApiItem>(
     "/ix-route/reconcile",

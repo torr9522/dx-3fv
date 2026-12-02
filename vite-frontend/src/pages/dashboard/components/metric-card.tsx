@@ -18,7 +18,7 @@ export const MetricCard = ({
   bottomContent,
 }: MetricCardProps) => {
   return (
-    <Card className="h-48 flex flex-col justify-between overflow-hidden">
+    <Card className="h-52 flex flex-col justify-between overflow-hidden">
       <CardBody className="!p-4 md:!p-6 h-full flex flex-col justify-between overflow-visible">
         <div className="flex flex-col space-y-4">
           <div className="flex items-center justify-between">

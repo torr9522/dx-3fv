@@ -2,6 +2,8 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { useNavigate } from "react-router";
 
+import { resetAllTraffic } from "@/api";
+
 import { AnimatedPage } from "@/components/animated-page";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -16,6 +18,7 @@ import {
   ModalContent,
   ModalHeader,
   ModalBody,
+  ModalFooter,
 } from "@/shadcn-bridge/heroui/modal";
 import { PageEmptyState, PageLoadingState } from "@/components/page-state";
 import { AnnouncementBanner } from "@/pages/dashboard/components/announcement-banner";
@@ -63,17 +66,21 @@ export default function DashboardPage() {
     userTunnels,
     forwardList,
     statisticsFlows,
+    trafficSummary,
     nodeExpiryReminders,
     isAdmin,
     announcement,
     isAnnouncementModalOpen,
     setIsAnnouncementModalOpen,
     dismissAnnouncementModal,
+    refreshDashboardData,
   } = useDashboardData();
 
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [addressModalTitle, setAddressModalTitle] = useState("");
   const [addressList, setAddressList] = useState<AddressItem[]>([]);
+  const [resetAllModalOpen, setResetAllModalOpen] = useState(false);
+  const [resettingAllTraffic, setResettingAllTraffic] = useState(false);
 
   const formatFlow = formatTraffic;
 
@@ -260,8 +267,25 @@ export default function DashboardPage() {
   };
 
   const calculateUserTotalUsedFlow = (): number => {
-    // 后端已按计费类型处理流量，前端直接使用入站+出站总和
-    return (userInfo.inFlow || 0) + (userInfo.outFlow || 0);
+    return trafficSummary.totalFlow || 0;
+  };
+
+  const confirmResetAllTraffic = async () => {
+    setResettingAllTraffic(true);
+    try {
+      const result = await resetAllTraffic();
+
+      if (result.code !== 0) {
+        throw new Error(result.msg || "总流量重置失败");
+      }
+      await refreshDashboardData();
+      setResetAllModalOpen(false);
+      toast.success("总流量已重置");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "总流量重置失败");
+    } finally {
+      setResettingAllTraffic(false);
+    }
   };
 
   const calculateUsagePercentage = (type: "flow" | "forwards"): number => {
@@ -767,6 +791,17 @@ export default function DashboardPage() {
                     </div>
                   )}
               </div>
+              {isAdmin && (
+                <Button
+                  className="mt-2 h-7 w-full min-w-0 px-2 text-xs"
+                  isDisabled={trafficSummary.totalFlow <= 0}
+                  size="sm"
+                  variant="flat"
+                  onPress={() => setResetAllModalOpen(true)}
+                >
+                  总流量重置
+                </Button>
+              )}
             </div>
           }
           icon={
@@ -1173,6 +1208,39 @@ export default function DashboardPage() {
           )}
         </CardBody>
       </Card>
+
+      <Modal
+        backdrop="blur"
+        isOpen={resetAllModalOpen}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!resettingAllTraffic) setResetAllModalOpen(open);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>确认重置</ModalHeader>
+          <ModalBody>
+            确认重置所有转发业务的累计流量？该操作不会删除业务配置。
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={resettingAllTraffic}
+              variant="light"
+              onPress={() => setResetAllModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={resettingAllTraffic}
+              onPress={() => void confirmResetAllTraffic()}
+            >
+              确认重置
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
 
       {/* 地址列表弹窗 */}
       <Modal
