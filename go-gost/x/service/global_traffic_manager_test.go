@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,9 +102,10 @@ func TestGlobalTrafficManagerRecoversDurableOutboxAfterRestart(t *testing.T) {
 		t.Fatalf("outbox permission=%o want=600", info.Mode().Perm())
 	}
 
-	var gotID, gotBody string
+	var gotID, gotCreatedAt, gotBody string
 	reportDo = func(_ context.Context, req *http.Request, _ time.Duration) (*http.Response, error) {
 		gotID = req.Header.Get("X-DX3FV-Flow-Report-ID")
+		gotCreatedAt = req.Header.Get("X-DX3FV-Flow-Report-Created-At")
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
 			t.Fatal(err)
@@ -116,6 +118,9 @@ func TestGlobalTrafficManagerRecoversDurableOutboxAfterRestart(t *testing.T) {
 
 	if gotID != pending.ReportID || !strings.Contains(gotBody, "restart-service") {
 		t.Fatalf("recovered report mismatch: id=%q body=%s", gotID, gotBody)
+	}
+	if gotCreatedAt != strconv.FormatInt(pending.CreatedTime, 10) {
+		t.Fatalf("recovered report created-at=%q want=%d", gotCreatedAt, pending.CreatedTime)
 	}
 	if _, err := os.Stat(trafficOutboxPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("acknowledged outbox still exists: %v", err)

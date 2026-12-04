@@ -44,6 +44,9 @@ func TestForwardPageGroupMigrationBackfillsStableIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
+	if !r.DB().Migrator().HasColumn(&model.Forward{}, "TrafficResetAt") || !r.DB().Migrator().HasColumn(&model.IXRoute{}, "TrafficResetAt") {
+		t.Fatal("schema 15 traffic reset markers were not migrated")
+	}
 	single, err := r.ListForwardPageGroups(ForwardPageGroupSingle)
 	if err != nil || len(single) != 1 || single[0].EntryNodeID != 10 || single[0].BusinessCount != 1 {
 		t.Fatalf("unexpected single groups: %#v err=%v", single, err)

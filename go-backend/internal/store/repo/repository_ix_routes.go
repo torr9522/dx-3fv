@@ -365,6 +365,10 @@ func (r *Repository) AddIXRouteFlowBatch(nodeID int64, deltas []IXRouteFlowDelta
 }
 
 func addIXRouteFlowBatchTx(tx *gorm.DB, nodeID int64, deltas []IXRouteFlowDelta) error {
+	return addIXRouteFlowBatchWithReportTimeTx(tx, nodeID, deltas, 0)
+}
+
+func addIXRouteFlowBatchWithReportTimeTx(tx *gorm.DB, nodeID int64, deltas []IXRouteFlowDelta, reportCreatedAt int64) error {
 	if tx == nil {
 		return errors.New("database unavailable")
 	}
@@ -379,7 +383,11 @@ func addIXRouteFlowBatchTx(tx *gorm.DB, nodeID int64, deltas []IXRouteFlowDelta)
 		if owned == 0 {
 			continue
 		}
-		if err := tx.Model(&model.IXRoute{}).Where("id = ?", delta.RouteID).UpdateColumns(map[string]interface{}{
+		query := tx.Model(&model.IXRoute{}).Where("id = ?", delta.RouteID)
+		if reportCreatedAt > 0 {
+			query = query.Where("traffic_reset_at < ?", reportCreatedAt)
+		}
+		if err := query.UpdateColumns(map[string]interface{}{
 			"in_flow":  gorm.Expr("in_flow + ?", delta.InFlow),
 			"out_flow": gorm.Expr("out_flow + ?", delta.OutFlow),
 		}).Error; err != nil {

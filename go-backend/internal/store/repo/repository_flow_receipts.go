@@ -32,6 +32,7 @@ func (r *Repository) ApplyDurableFlowReport(
 	ixDeltas []IXRouteFlowDelta,
 	quotaUsage map[int64]int64,
 	peerShareUsage map[int64]int64,
+	reportCreatedAt int64,
 	now time.Time,
 ) (bool, map[int64]*model.UserQuotaView, error) {
 	if r == nil || r.db == nil {
@@ -52,10 +53,13 @@ func (r *Repository) ApplyDurableFlowReport(
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := applyFlowUploadDeltasTx(tx, flowDeltas); err != nil {
+		if reportCreatedAt <= 0 {
+			reportCreatedAt = now.UnixMilli()
+		}
+		if err := applyFlowUploadDeltasWithReportTimeTx(tx, flowDeltas, reportCreatedAt); err != nil {
 			return err
 		}
-		if err := addIXRouteFlowBatchTx(tx, nodeID, ixDeltas); err != nil {
+		if err := addIXRouteFlowBatchWithReportTimeTx(tx, nodeID, ixDeltas, reportCreatedAt); err != nil {
 			return err
 		}
 		var err error

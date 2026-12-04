@@ -928,7 +928,11 @@ func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
 			batch := h.buildNodeFlowUploadBatch(node.ID, items, metas)
 			reportID := strings.TrimSpace(r.Header.Get("X-DX3FV-Flow-Report-ID"))
 			if reportID != "" {
-				applied, applyErr := h.applyDurableFlowUploadBatch(node.ID, reportID, batch, now)
+				reportCreatedAt, _ := strconv.ParseInt(strings.TrimSpace(r.Header.Get("X-DX3FV-Flow-Report-Created-At")), 10, 64)
+				if reportCreatedAt <= 0 {
+					reportCreatedAt = now.UnixMilli()
+				}
+				applied, applyErr := h.applyDurableFlowUploadBatch(node.ID, reportID, reportCreatedAt, batch, now)
 				if applyErr != nil {
 					log.Printf("durable flow upload failed node_id=%d report_id=%s err=%v", node.ID, reportID, applyErr)
 					http.Error(w, "retry", http.StatusServiceUnavailable)

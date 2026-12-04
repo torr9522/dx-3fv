@@ -48,6 +48,8 @@ func TestResetForwardFlowOnlyUpdatesSelectedForward(t *testing.T) {
 	assertForwardFlowResetValue(t, r, "SELECT in_flow FROM forward WHERE id = 20", 0)
 	assertForwardFlowResetValue(t, r, "SELECT out_flow FROM forward WHERE id = 20", 0)
 	assertForwardFlowResetValue(t, r, "SELECT updated_time FROM forward WHERE id = 20", resetAt)
+	assertForwardFlowResetValue(t, r, "SELECT traffic_reset_at FROM forward WHERE id = 20", resetAt)
+	assertForwardFlowResetValue(t, r, "SELECT traffic_reset_at FROM forward WHERE id = 21", 0)
 	assertForwardFlowResetValue(t, r, "SELECT in_flow FROM forward WHERE id = 21", 333)
 	assertForwardFlowResetValue(t, r, "SELECT out_flow FROM forward WHERE id = 21", 444)
 	assertForwardFlowResetValue(t, r, "SELECT in_flow FROM user WHERE id = 2", 700)

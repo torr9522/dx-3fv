@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,7 +229,7 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 }
 
 // sendBatchTrafficReport 批量发送多个服务的流量报告到HTTP接口
-func sendBatchTrafficReport(ctx context.Context, reportID string, reportItems []TrafficReportItem) (bool, error) {
+func sendBatchTrafficReport(ctx context.Context, reportID string, reportCreatedAt int64, reportItems []TrafficReportItem) (bool, error) {
 	if httpReportURL == "" {
 		return false, fmt.Errorf("流量上报URL未设置")
 	}
@@ -263,6 +264,10 @@ func sendBatchTrafficReport(ctx context.Context, reportID string, reportItems []
 		requestBody = jsonData
 	}
 
+	headers := map[string]string{"X-DX3FV-Flow-Report-ID": reportID}
+	if reportCreatedAt > 0 {
+		headers["X-DX3FV-Flow-Report-Created-At"] = strconv.FormatInt(reportCreatedAt, 10)
+	}
 	return postJSONWithFallback(
 		ctx,
 		strings.Split(httpReportURL, ","),
@@ -270,7 +275,7 @@ func sendBatchTrafficReport(ctx context.Context, reportID string, reportItems []
 		"GOST-Traffic-Reporter/1.0",
 		5*time.Second,
 		&preferredUploadURL,
-		map[string]string{"X-DX3FV-Flow-Report-ID": reportID},
+		headers,
 	)
 }
 

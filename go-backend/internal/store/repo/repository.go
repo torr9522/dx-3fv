@@ -124,6 +124,10 @@ func (r *Repository) ApplyFlowUploadDeltasBatch(deltas []FlowUploadCounterDelta)
 }
 
 func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta) error {
+	return applyFlowUploadDeltasWithReportTimeTx(tx, deltas, 0)
+}
+
+func applyFlowUploadDeltasWithReportTimeTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, reportCreatedAt int64) error {
 	if tx == nil {
 		return errors.New("database unavailable")
 	}
@@ -157,7 +161,11 @@ func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta) error
 
 	for _, forwardID := range sortedFlowUploadTargetIDs(forwardTotals) {
 		total := forwardTotals[forwardID]
-		if err := tx.Model(&model.Forward{}).Where("id = ?", forwardID).UpdateColumns(map[string]interface{}{
+		query := tx.Model(&model.Forward{}).Where("id = ?", forwardID)
+		if reportCreatedAt > 0 {
+			query = query.Where("traffic_reset_at < ?", reportCreatedAt)
+		}
+		if err := query.UpdateColumns(map[string]interface{}{
 			"in_flow":  gorm.Expr("in_flow + ?", total[0]),
 			"out_flow": gorm.Expr("out_flow + ?", total[1]),
 		}).Error; err != nil {
@@ -3150,7 +3158,7 @@ func (r *Repository) GetUserTunnelByID(id int64) (*model.UserTunnel, error) {
 
 // ─── Migration ───────────────────────────────────────────────────────
 
-const currentSchemaVersion = 14
+const currentSchemaVersion = 15
 
 var ensurePostgresIDDefaultsFn = ensurePostgresIDDefaults
 var migrateViteConfigValueColumnTypeFn = migrateViteConfigValueColumnType
@@ -3237,6 +3245,11 @@ func migrateSchema(db *gorm.DB) error {
 			return err
 		}
 	}
+	if ver < 15 {
+		if err := migrateTrafficResetAtColumns(db); err != nil {
+			return err
+		}
+	}
 
 	// Version 7 introduces the independent IX port-resource namespace. The
 	// tables and portable indexes are created by autoMigrateAll before this
@@ -3248,8 +3261,33 @@ func migrateSchema(db *gorm.DB) error {
 	// Agent liveness timelines. autoMigrateAll creates both portable tables.
 	// Version 14 adds stable presentation groups for direct and tunnel-backed
 	// Forward pages. Runtime placement remains in ForwardPort and Tunnel.
+	// Version 15 protects displayed business counters from durable Agent reports
+	// that were created before a persisted traffic reset.
 
 	setSchemaVersion(db, currentSchemaVersion)
+	return nil
+}
+
+func migrateTrafficResetAtColumns(db *gorm.DB) error {
+	if db == nil {
+		return errors.New("nil db")
+	}
+	for _, item := range []struct {
+		model interface{}
+		field string
+	}{
+		{model: &model.Forward{}, field: "TrafficResetAt"},
+		{model: &model.IXRoute{}, field: "TrafficResetAt"},
+	} {
+		if !db.Migrator().HasTable(item.model) {
+			continue
+		}
+		if !db.Migrator().HasColumn(item.model, item.field) {
+			if err := db.Migrator().AddColumn(item.model, item.field); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

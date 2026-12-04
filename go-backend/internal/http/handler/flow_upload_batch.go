@@ -133,7 +133,7 @@ func (h *Handler) applyFlowUploadBatch(nodeID int64, batch flowUploadBatch, now 
 	h.applyFlowUploadPostCommit(nodeID, batch, quotaViews, true)
 }
 
-func (h *Handler) applyDurableFlowUploadBatch(nodeID int64, reportID string, batch flowUploadBatch, now time.Time) (bool, error) {
+func (h *Handler) applyDurableFlowUploadBatch(nodeID int64, reportID string, reportCreatedAt int64, batch flowUploadBatch, now time.Time) (bool, error) {
 	if h == nil || h.repo == nil {
 		return false, errors.New("flow repository unavailable")
 	}
@@ -144,6 +144,7 @@ func (h *Handler) applyDurableFlowUploadBatch(nodeID int64, reportID string, bat
 		ixRouteFlowDeltas(batch.ixRouteTraffic),
 		batch.quotaUsage,
 		batch.peerShareUsage,
+		reportCreatedAt,
 		now,
 	)
 	if err != nil || !applied {

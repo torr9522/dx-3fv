@@ -223,9 +223,10 @@ func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
 	return r.db.Model(&model.Forward{}).
 		Where("id = ?", forwardID).
 		Updates(map[string]interface{}{
-			"in_flow":      0,
-			"out_flow":     0,
-			"updated_time": now,
+			"in_flow":          0,
+			"out_flow":         0,
+			"traffic_reset_at": now,
+			"updated_time":     now,
 		}).Error
 }
 

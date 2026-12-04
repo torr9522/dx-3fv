@@ -35,6 +35,8 @@ func TestResetIXRouteFlowPreservesRuntimeAndOtherRoutes(t *testing.T) {
 	}
 	assertTrafficResetValue(t, r, "SELECT in_flow FROM ix_route WHERE id = 30", 0)
 	assertTrafficResetValue(t, r, "SELECT out_flow FROM ix_route WHERE id = 30", 0)
+	assertTrafficResetValue(t, r, "SELECT traffic_reset_at FROM ix_route WHERE id = 30", 9000)
+	assertTrafficResetValue(t, r, "SELECT traffic_reset_at FROM ix_route WHERE id = 31", 0)
 	assertTrafficResetValue(t, r, "SELECT in_flow FROM ix_route WHERE id = 31", 500)
 	assertTrafficResetValue(t, r, "SELECT COUNT(*) FROM ix_route_runtime WHERE route_id = 30", 1)
 	assertTrafficResetValue(t, r, "SELECT COUNT(*) FROM ix_port_lease WHERE owner_id = 30", 1)
@@ -64,6 +66,9 @@ func TestResetAllTrafficClearsDisplayedCountersOnly(t *testing.T) {
 	assertTrafficResetValue(t, r, "SELECT COUNT(*) FROM ix_route_runtime", 1)
 	assertTrafficResetValue(t, r, "SELECT COUNT(*) FROM ix_port_lease", 1)
 	assertTrafficResetValue(t, r, "SELECT COUNT(*) FROM statistics_flow", 1)
+	assertTrafficResetValue(t, r, "SELECT MIN(traffic_reset_at) FROM forward", 9100)
+	assertTrafficResetValue(t, r, "SELECT MIN(traffic_reset_at) FROM ix_route WHERE desired_state <> 'deleted'", 9100)
+	assertTrafficResetValue(t, r, "SELECT traffic_reset_at FROM ix_route WHERE id = 32", 0)
 
 	if err := r.AddFlow(20, 2, 0, 11, 22); err != nil {
 		t.Fatalf("AddFlow after reset: %v", err)

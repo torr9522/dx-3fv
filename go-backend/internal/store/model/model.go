@@ -43,6 +43,7 @@ type Forward struct {
 	Strategy             string        `gorm:"type:varchar(100);not null;default:'fifo'"`
 	InFlow               int64         `gorm:"not null;default:0"`
 	OutFlow              int64         `gorm:"column:out_flow;not null;default:0"`
+	TrafficResetAt       int64         `gorm:"column:traffic_reset_at;not null;default:0" json:"trafficResetAt"`
 	CreatedTime          int64         `gorm:"column:created_time;not null"`
 	UpdatedTime          int64         `gorm:"column:updated_time;not null"`
 	Status               int           `gorm:"not null"`
@@ -1015,6 +1016,7 @@ type IXRoute struct {
 	LastError      string `gorm:"column:last_error;type:text;not null;default:''" json:"lastError"`
 	InFlow         int64  `gorm:"column:in_flow;not null;default:0" json:"inFlow"`
 	OutFlow        int64  `gorm:"column:out_flow;not null;default:0" json:"outFlow"`
+	TrafficResetAt int64  `gorm:"column:traffic_reset_at;not null;default:0" json:"trafficResetAt"`
 	CreatedTime    int64  `gorm:"column:created_time;not null" json:"createdTime"`
 	UpdatedTime    int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
 }

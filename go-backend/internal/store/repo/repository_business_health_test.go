@@ -71,8 +71,8 @@ func TestSchema12UpgradeCreatesHealthAndLivenessTables(t *testing.T) {
 	if err := upgraded.DB().Raw("SELECT version FROM schema_version LIMIT 1").Scan(&version).Error; err != nil {
 		t.Fatalf("read upgraded schema version: %v", err)
 	}
-	if currentSchemaVersion != 14 {
-		t.Fatalf("release schema target=%d, want 14", currentSchemaVersion)
+	if currentSchemaVersion != 15 {
+		t.Fatalf("release schema target=%d, want 15", currentSchemaVersion)
 	}
 	if version != currentSchemaVersion {
 		t.Fatalf("schema version=%d, want %d", version, currentSchemaVersion)

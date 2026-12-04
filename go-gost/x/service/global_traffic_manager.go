@@ -201,7 +201,7 @@ func (m *GlobalTrafficManager) collectAndReport() {
 		return
 	}
 
-	success, err := sendBatchTrafficReport(m.ctx, "", reportItems)
+	success, err := sendBatchTrafficReport(m.ctx, "", 0, reportItems)
 	if err != nil {
 		m.restoreReportItems(reportItems)
 		fmt.Printf("❌ 全局流量上报失败: %v (总流量: ↑%d ↓%d, %d个服务)\n", err, totalUp, totalDown, len(reportItems))
@@ -220,7 +220,7 @@ func (m *GlobalTrafficManager) sendOutbox(outbox *trafficOutbox) bool {
 	if m == nil || outbox == nil || len(outbox.Items) == 0 {
 		return false
 	}
-	success, err := sendBatchTrafficReport(m.ctx, outbox.ReportID, outbox.Items)
+	success, err := sendBatchTrafficReport(m.ctx, outbox.ReportID, outbox.CreatedTime, outbox.Items)
 	if err != nil || !success {
 		if err != nil {
 			fmt.Printf("❌ 全局流量 outbox 上报失败: %v\n", err)

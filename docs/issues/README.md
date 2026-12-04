@@ -56,3 +56,5 @@ Latest release-preparation issues:
 - `DX3FV-0079-status-zh.md`
 - `DX3FV-0080-auto-chain-health.md`
 - `DX3FV-0081-agent-liveness.md`
+- `DX3FV-0082-forward-groups-ui.md`
+- `DX3FV-0083-traffic-reset-semantics.md`

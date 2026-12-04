@@ -83,9 +83,10 @@ func (r *Repository) ResetIXRouteFlow(routeID, now int64) error {
 	result := r.db.Model(&model.IXRoute{}).
 		Where("id = ? AND desired_state <> ?", routeID, "deleted").
 		Updates(map[string]interface{}{
-			"in_flow":      0,
-			"out_flow":     0,
-			"updated_time": now,
+			"in_flow":          0,
+			"out_flow":         0,
+			"traffic_reset_at": now,
+			"updated_time":     now,
 		})
 	if result.Error != nil {
 		return result.Error
@@ -106,12 +107,12 @@ func (r *Repository) ResetAllTraffic(now int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Forward{}).
 			Where("1 = 1").
-			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "updated_time": now}).Error; err != nil {
+			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&model.IXRoute{}).
 			Where("desired_state <> ?", "deleted").
-			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "updated_time": now}).Error; err != nil {
+			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
 			return err
 		}
 		return nil
