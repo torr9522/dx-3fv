@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { Alert } from "@/shadcn-bridge/heroui/alert";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
+import { getDiagnosisStatusDisplay } from "@/utils/status-display";
 
 export type DiagnosisDisplayStatus =
   | "PASS"
@@ -33,13 +34,6 @@ interface DiagnosisResultViewProps {
   ruleName: string;
   timedOut?: boolean;
 }
-
-const statusColor = (status: DiagnosisDisplayStatus) => {
-  if (status === "PASS") return "success" as const;
-  if (status === "FAIL") return "danger" as const;
-  if (status === "RUNNING") return "primary" as const;
-  return "warning" as const;
-};
 
 const quality = (latency?: number, loss?: number) => {
   if (latency === undefined || loss === undefined) return null;
@@ -76,11 +70,10 @@ export function DiagnosisResultView({
       <div className="flex flex-wrap items-center gap-2">
         <Chip color="primary" size="sm" variant="flat">{businessType}</Chip>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{ruleName}</span>
-        {overallStatus && (
-          <Chip color={overallStatus === "PASS" ? "success" : overallStatus === "FAIL" ? "danger" : "warning"} size="sm" variant="flat">
-            {overallStatus}
-          </Chip>
-        )}
+        {overallStatus && (() => {
+          const display = getDiagnosisStatusDisplay(overallStatus);
+          return <Chip color={display.color} size="sm" variant="flat">{display.text}</Chip>;
+        })()}
         {measuredAt ? (
           <span className="text-xs text-default-500">{new Date(measuredAt).toLocaleString()}</span>
         ) : null}
@@ -127,7 +120,9 @@ export function DiagnosisResultView({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           {item.protocol && <Chip size="sm" variant="bordered">{item.protocol.toUpperCase()}</Chip>}
-                          <Chip color={statusColor(item.status)} size="sm" variant="flat">{item.status}</Chip>
+                          <Chip color={getDiagnosisStatusDisplay(item.status).color} size="sm" variant="flat">
+                            {getDiagnosisStatusDisplay(item.status).text}
+                          </Chip>
                           <span className="break-words text-sm font-medium">{item.path}</span>
                         </div>
                         <div className="mt-1 break-all text-xs text-default-500">

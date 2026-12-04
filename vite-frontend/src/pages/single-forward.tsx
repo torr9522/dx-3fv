@@ -40,6 +40,7 @@ import {
   validateLandingTargets,
 } from "@/pages/forward/landing-target";
 import { formatTraffic } from "@/utils/traffic";
+import { getBusinessStatusDisplay } from "@/utils/status-display";
 import {
   getNodePublicEntryAddress,
   normalizePublicEntryAddress,
@@ -339,7 +340,9 @@ export default function SingleForwardPage() {
           </div>
         ) : (
           <div className="grid gap-3 xl:grid-cols-2">
-            {items.map((item) => (
+            {items.map((item) => {
+              const businessStatus = getBusinessStatusDisplay(item.status);
+              return (
               <Card
                 key={item.id}
                 className="border border-divider bg-content1 shadow-sm"
@@ -372,11 +375,11 @@ export default function SingleForwardPage() {
                       </div>
                     </div>
                     <Chip
-                      color={item.status === 1 ? "success" : "default"}
+                      color={businessStatus.color}
                       size="sm"
                       variant="flat"
                     >
-                      {item.status === 1 ? "运行中" : "已停用"}
+                      业务状态：{businessStatus.text}
                     </Chip>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
@@ -448,7 +451,8 @@ export default function SingleForwardPage() {
                   </div>
                 </CardBody>
               </Card>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

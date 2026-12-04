@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
+import { getVerificationStatusDisplay } from "@/utils/status-display";
 import { DatabaseZap, Plus, RefreshCw } from "lucide-react";
 
 import {
@@ -268,6 +269,7 @@ export default function IXPortsPage() {
             <TableBody emptyContent="当前端口池还没有已登记资源">
               {resources.map((resource) => {
                 const owned = activeLeases.filter((lease) => lease.resourceId === resource.id);
+                const verification = getVerificationStatusDisplay(resource.verificationStatus);
                 return (
                   <TableRow key={resource.id}>
                     <TableCell>{resource.publicIp || "-"}:{resource.publicPort}</TableCell>
@@ -279,8 +281,8 @@ export default function IXPortsPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Chip color={resource.excluded ? "warning" : resource.verificationStatus === "verified" || resource.verificationStatus === "local" ? "success" : "default"} size="sm" variant="flat">
-                        {resource.excluded ? resource.reservedReason || "已排除" : resource.verificationStatus}
+                      <Chip color={resource.excluded ? "warning" : verification.color} size="sm" variant="flat">
+                        {resource.excluded ? resource.reservedReason || "已排除" : verification.text}
                       </Chip>
                     </TableCell>
                     <TableCell>

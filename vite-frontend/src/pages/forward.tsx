@@ -33,6 +33,7 @@ import {
   type DiagnosisDisplayItem,
 } from "@/components/diagnosis-result-view";
 import { formatTraffic } from "@/utils/traffic";
+import { getBusinessStatusDisplay } from "@/utils/status-display";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -3096,18 +3097,7 @@ export default function ForwardPage() {
   };
 
   // 获取状态显示
-  const getStatusDisplay = (status: number) => {
-    switch (status) {
-      case 1:
-        return { color: "success", text: "正常" };
-      case 0:
-        return { color: "warning", text: "暂停" };
-      case -1:
-        return { color: "danger", text: "异常" };
-      default:
-        return { color: "default", text: "未知" };
-    }
-  };
+  const getStatusDisplay = getBusinessStatusDisplay;
 
   // 获取策略显示
   const getStrategyDisplay = (strategy: string) => {

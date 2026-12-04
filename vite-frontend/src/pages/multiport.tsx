@@ -67,6 +67,10 @@ import {
 } from "@/pages/multiport-collapse";
 import { isValidIPv4OnlyLandingHost } from "@/pages/forward/landing-target";
 import { getNodePublicEntryAddress } from "@/utils/entry-address";
+import {
+  getBusinessStatusDisplay,
+  getRuntimeStatusDisplay,
+} from "@/utils/status-display";
 
 interface NodeOption {
   id: number;
@@ -107,14 +111,6 @@ const protocolModes: IXRouteApiItem["protocolMode"][] = [
   "udp",
   "tcp_udp",
 ];
-
-const statusColor = (state: string) => {
-  if (state === "active") return "success";
-  if (state === "paused") return "warning";
-  if (state === "pending" || state === "cleanup_pending") return "primary";
-
-  return "danger";
-};
 
 const validOptionalPort = (value: string) => {
   if (!value.trim()) return true;
@@ -698,7 +694,10 @@ export default function MultiportPage() {
                       </div>
                     ) : (
                       <div className="divide-y divide-divider border-t border-divider">
-                        {pathRoutes.map((route) => (
+                        {pathRoutes.map((route) => {
+                          const businessStatus = getBusinessStatusDisplay(route.desiredState);
+                          const runtimeStatus = getRuntimeStatusDisplay(route.observedState);
+                          return (
                           <div
                             key={route.id}
                             className="grid gap-3 py-4 md:grid-cols-[minmax(150px,1.2fr)_minmax(180px,1.4fr)_minmax(170px,1fr)_auto] md:items-center"
@@ -711,12 +710,11 @@ export default function MultiportPage() {
                                 <Chip size="sm" variant="flat">
                                   {protocolLabel[route.protocolMode]}
                                 </Chip>
-                                <Chip
-                                  color={statusColor(route.observedState)}
-                                  size="sm"
-                                  variant="flat"
-                                >
-                                  {route.observedState}
+                                <Chip color={businessStatus.color} size="sm" variant="flat">
+                                  业务状态：{businessStatus.text}
+                                </Chip>
+                                <Chip color={runtimeStatus.color} size="sm" variant="flat">
+                                  运行状态：{runtimeStatus.text}
                                 </Chip>
                               </div>
                             </div>
@@ -838,7 +836,8 @@ export default function MultiportPage() {
                               </Button>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </CardBody>
