@@ -27,6 +27,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
 import { AnimatedPage } from "@/components/animated-page";
+import { BusinessHealthSummary } from "@/components/business-health-summary";
 import { LandingTargetFields } from "@/components/landing-target-fields";
 import {
   DiagnosisResultView,
@@ -34,6 +35,7 @@ import {
 } from "@/components/diagnosis-result-view";
 import { formatTraffic } from "@/utils/traffic";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
+import { useBusinessHealth } from "@/hooks/use-business-health";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -785,6 +787,7 @@ const SortableTableRow = ({
   handleResetFlow,
   showAddressModal,
   formatFlow,
+  health,
 }: any) => {
   const {
     attributes,
@@ -884,7 +887,7 @@ const SortableTableRow = ({
         </span>
       </TableCell>
       <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.status}>
-        <div className="flex items-center gap-2.5 whitespace-nowrap">
+        <div className="flex flex-col items-start gap-1.5">
           <Switch
             color="success"
             isDisabled={forward.status !== 1 && forward.status !== 0}
@@ -892,6 +895,10 @@ const SortableTableRow = ({
             size="sm"
             onValueChange={() => handleServiceToggle(forward)}
           />
+          <Chip color={getBusinessStatusDisplay(forward.status).color} size="sm" variant="flat">
+            业务状态：{getBusinessStatusDisplay(forward.status).text}
+          </Chip>
+          <BusinessHealthSummary compact health={health} />
         </div>
       </TableCell>
       <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.actions}>
@@ -1005,6 +1012,7 @@ const SortableCompactTableRow = ({
   showAddressModal,
   hasMultipleAddresses,
   formatFlow,
+  health,
 }: any) => {
   const {
     attributes,
@@ -1138,7 +1146,7 @@ const SortableCompactTableRow = ({
       <TableCell
         className={`${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
       >
-        <div className="flex items-center gap-2.5 whitespace-nowrap">
+        <div className="flex flex-col items-start gap-1.5">
           <Switch
             color="success"
             isDisabled={forward.status !== 1 && forward.status !== 0}
@@ -1146,6 +1154,10 @@ const SortableCompactTableRow = ({
             size="sm"
             onValueChange={() => handleServiceToggle(forward)}
           />
+          <Chip color={getBusinessStatusDisplay(forward.status).color} size="sm" variant="flat">
+            业务状态：{getBusinessStatusDisplay(forward.status).text}
+          </Chip>
+          <BusinessHealthSummary compact health={health} />
         </div>
       </TableCell>
       <TableCell
@@ -1247,6 +1259,7 @@ const getForwardDisplayFlow = (forward: Forward): number => {
 };
 
 export default function ForwardPage() {
+  const { byID: healthByID } = useBusinessHealth("forward");
   const tokenUserId = JwtUtil.getUserIdFromToken();
   const tokenRoleId = JwtUtil.getRoleIdFromToken();
   const isAdmin = tokenRoleId === 0;
@@ -3889,7 +3902,7 @@ export default function ForwardPage() {
                 size="sm"
                 variant="flat"
               >
-                {statusDisplay.text}
+                业务状态：{statusDisplay.text}
               </Chip>
               {viewMode === "direct" && (
                 <div
@@ -3914,6 +3927,7 @@ export default function ForwardPage() {
 
         <CardBody className="flex flex-1 flex-col pt-0 pb-3 md:pt-0 md:pb-3">
           <div className="space-y-2 flex-1">
+            <BusinessHealthSummary health={healthByID.get(forward.id)} />
             {/* 地址信息 */}
             <div className="space-y-1">
               <button
@@ -4449,6 +4463,7 @@ export default function ForwardPage() {
                             handleEdit={handleEdit}
                             handleResetFlow={handleResetFlow}
                             handleServiceToggle={handleServiceToggle}
+                            health={healthByID.get(forward.id)}
                             hasMultipleAddresses={hasMultipleAddresses}
                             selectMode={selectMode}
                             selectedIds={selectedIds}
@@ -4747,6 +4762,7 @@ export default function ForwardPage() {
                                           handleServiceToggle={
                                             handleServiceToggle
                                           }
+                                          health={healthByID.get(forward.id)}
                                           hasMultipleAddresses={
                                             hasMultipleAddresses
                                           }

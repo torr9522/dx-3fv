@@ -335,6 +335,7 @@ func autoMigrateAll(db *gorm.DB) error {
 		&model.TunnelMetric{},
 		&model.ServiceMonitor{},
 		&model.ServiceMonitorResult{},
+		&model.BusinessHealth{},
 		&model.TunnelQuality{},
 		&model.IXPortPool{},
 		&model.IXPortResource{},

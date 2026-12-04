@@ -817,3 +817,25 @@ export const diagnoseIXRoute = (id: number, payloadEcho: boolean) =>
     { id, payloadEcho },
     { timeout: 120_000 },
   );
+
+export type BusinessHealthType = "forward" | "ix_route";
+
+export interface BusinessHealthApiItem {
+  id: number;
+  businessType: BusinessHealthType;
+  businessId: number;
+  status: "waiting" | "checking" | "healthy" | "degraded" | "timeout" | "recovering" | "partial" | "unverified";
+  details?: unknown;
+  latencyMs: number;
+  failureStage: string;
+  failureReason: string;
+  failureStreak: number;
+  successStreak: number;
+  generation: number;
+  checkedTime: number;
+  lastSuccessTime: number;
+  recoveredTime: number;
+}
+
+export const getBusinessHealthList = () =>
+  Network.get<BusinessHealthApiItem[]>("/business-health/list");

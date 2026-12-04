@@ -813,6 +813,30 @@ type ServiceMonitorResult struct {
 
 func (ServiceMonitorResult) TableName() string { return "service_monitor_result" }
 
+// BusinessHealth is the latest durable automatic health snapshot for one
+// enabled Forward or IX Route. DetailsJSON contains segmented diagnosis
+// evidence, not desired runtime configuration.
+type BusinessHealth struct {
+	ID              int64   `gorm:"primaryKey;autoIncrement" json:"id"`
+	BusinessType    string  `gorm:"column:business_type;type:varchar(20);not null;uniqueIndex:idx_business_health_key" json:"businessType"`
+	BusinessID      int64   `gorm:"column:business_id;not null;uniqueIndex:idx_business_health_key" json:"businessId"`
+	Status          string  `gorm:"type:varchar(20);not null;default:'waiting'" json:"status"`
+	DetailsJSON     string  `gorm:"column:details_json;type:text;not null;default:'[]'" json:"-"`
+	LatencyMS       float64 `gorm:"column:latency_ms;not null;default:0" json:"latencyMs"`
+	FailureStage    string  `gorm:"column:failure_stage;type:varchar(30);not null;default:''" json:"failureStage"`
+	FailureReason   string  `gorm:"column:failure_reason;type:text;not null;default:''" json:"failureReason"`
+	FailureStreak   int     `gorm:"column:failure_streak;not null;default:0" json:"failureStreak"`
+	SuccessStreak   int     `gorm:"column:success_streak;not null;default:0" json:"successStreak"`
+	Generation      int64   `gorm:"not null;default:0" json:"generation"`
+	CheckedTime     int64   `gorm:"column:checked_time;not null;default:0" json:"checkedTime"`
+	LastSuccessTime int64   `gorm:"column:last_success_time;not null;default:0" json:"lastSuccessTime"`
+	RecoveredTime   int64   `gorm:"column:recovered_time;not null;default:0" json:"recoveredTime"`
+	CreatedTime     int64   `gorm:"column:created_time;not null" json:"createdTime"`
+	UpdatedTime     int64   `gorm:"column:updated_time;not null" json:"updatedTime"`
+}
+
+func (BusinessHealth) TableName() string { return "business_health" }
+
 // TunnelQuality stores periodic probe results for a tunnel.
 // Unlike the old upsert model, rows accumulate for history/charting.
 // Old rows are pruned periodically (default: keep 24h).

@@ -26,6 +26,7 @@ import {
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { CopyableEntryValue } from "@/components/copyable-entry-value";
+import { BusinessHealthSummary } from "@/components/business-health-summary";
 import { LandingTargetFields } from "@/components/landing-target-fields";
 import {
   DiagnosisResultView,
@@ -41,6 +42,7 @@ import {
 } from "@/pages/forward/landing-target";
 import { formatTraffic } from "@/utils/traffic";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
+import { useBusinessHealth } from "@/hooks/use-business-health";
 import {
   getNodePublicEntryAddress,
   normalizePublicEntryAddress,
@@ -92,6 +94,7 @@ const normalizeDirectForward = (item: ForwardApiItem): DirectForward => ({
 });
 
 export default function SingleForwardPage() {
+  const { byID: healthByID } = useBusinessHealth("forward");
   const [items, setItems] = useState<DirectForward[]>([]);
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -406,6 +409,7 @@ export default function SingleForwardPage() {
                       重置流量
                     </Button>
                   </div>
+                  <BusinessHealthSummary health={healthByID.get(item.id)} />
                   <div className="flex justify-end gap-1">
                     <Button
                       isIconOnly

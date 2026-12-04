@@ -98,3 +98,50 @@ export const getLeaseStatusDisplay = (status: unknown): StatusDisplay => {
       return unknown(status);
   }
 };
+
+export const getHealthStatusDisplay = (status: unknown, failureStreak = 0, successStreak = 0): StatusDisplay => {
+  switch (String(status ?? "").trim().toLowerCase()) {
+    case "healthy":
+      return { text: "正常", color: "success" };
+    case "degraded":
+      return { text: `检测异常（${Math.max(1, failureStreak)}/2）`, color: "warning" };
+    case "timeout":
+      return { text: "超时", color: "danger" };
+    case "recovering":
+      return { text: `恢复确认中（${Math.max(1, successStreak)}/2）`, color: "primary" };
+    case "partial":
+      return { text: "部分验证", color: "warning" };
+    case "unverified":
+      return { text: "未验证", color: "warning" };
+    case "checking":
+      return { text: "检测中", color: "primary" };
+    case "waiting":
+    case "":
+      return { text: "等待检测", color: "default" };
+    default:
+      return unknown(status);
+  }
+};
+
+export const getFailureStageLabel = (stage: unknown): string => {
+  switch (String(stage ?? "").trim().toLowerCase()) {
+    case "gz":
+      return "广州入口";
+    case "gz_to_ix":
+      return "广州入口到 IX";
+    case "ix":
+      return "IX";
+    case "ix_to_landing":
+      return "IX 到落地";
+    case "landing":
+      return "落地";
+    case "end_to_end":
+      return "端到端";
+    case "agent":
+      return "Agent";
+    case "runtime":
+      return "Runtime";
+    default:
+      return stage ? String(stage) : "-";
+  }
+};

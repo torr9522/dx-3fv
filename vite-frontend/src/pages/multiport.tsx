@@ -40,6 +40,7 @@ import {
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { CopyableEntryValue } from "@/components/copyable-entry-value";
+import { BusinessHealthSummary } from "@/components/business-health-summary";
 import {
   DiagnosisResultView,
   type DiagnosisDisplayItem,
@@ -67,6 +68,7 @@ import {
 } from "@/pages/multiport-collapse";
 import { isValidIPv4OnlyLandingHost } from "@/pages/forward/landing-target";
 import { getNodePublicEntryAddress } from "@/utils/entry-address";
+import { useBusinessHealth } from "@/hooks/use-business-health";
 import {
   getBusinessStatusDisplay,
   getRuntimeStatusDisplay,
@@ -120,6 +122,7 @@ const validOptionalPort = (value: string) => {
 };
 
 export default function MultiportPage() {
+  const { byID: healthByID } = useBusinessHealth("ix_route");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyRouteId, setBusyRouteId] = useState(0);
@@ -766,6 +769,9 @@ export default function MultiportPage() {
                                   {route.lastError}
                                 </div>
                               )}
+                              <div className="mt-2">
+                                <BusinessHealthSummary compact health={healthByID.get(route.id)} />
+                              </div>
                             </div>
                             <div className="flex gap-2 md:justify-end">
                               <Button

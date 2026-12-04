@@ -180,6 +180,14 @@ func (h *Handler) activeIXRouteResource(routeID int64) (*model.IXPortResource, e
 }
 
 func (h *Handler) runIXRouteDiagnosis(routeID int64, payloadEcho bool) (*ixRouteDiagnosisResult, error) {
+	return h.executeIXRouteDiagnosis(routeID, payloadEcho, true)
+}
+
+// executeIXRouteDiagnosis reuses the same Agent-side segmented probes for both
+// manual diagnosis and automatic health checks. Automatic checks persist their
+// compact latest snapshot in business_health instead of appending one manual
+// diagnosis history row every minute.
+func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHistory bool) (*ixRouteDiagnosisResult, error) {
 	route, err := h.repo.GetIXRoute(routeID)
 	if err != nil || route == nil {
 		return nil, errors.New("多端口业务不存在")
@@ -234,6 +242,8 @@ func (h *Handler) runIXRouteDiagnosis(routeID int64, payloadEcho bool) (*ixRoute
 			)
 			if payloadEcho {
 				result.Legs = append(result.Legs, h.echoIXLeg(profile.EntryNodeID, "tcp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort, nonce))
+			} else if !persistHistory {
+				result.Legs = append(result.Legs, h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort))
 			} else {
 				result.Legs = append(result.Legs, unverifiedIXLeg("tcp", "end_to_end", entryNode.Name, "落地", "controlled_payload_required", "未启用受控 Echo，TCP Connect 不能替代端到端 payload"))
 			}
@@ -242,24 +252,26 @@ func (h *Handler) runIXRouteDiagnosis(routeID int64, payloadEcho bool) (*ixRoute
 		if !payloadEcho {
 			result.Legs = append(result.Legs,
 				unverifiedIXLeg("udp", "gz_to_ix", entryNode.Name, ixNode.Name, "udp_nonce_echo_required", "UDP connect 不证明 payload 可达"),
-					unverifiedIXLeg("udp", "ix_to_landing", ixNode.Name, "落地", "udp_nonce_echo_required", "UDP connect 不证明 payload 可达"),
-					unverifiedIXLeg("udp", "end_to_end", entryNode.Name, "落地", "udp_nonce_echo_required", "未启用受控 UDP Echo"),
+				unverifiedIXLeg("udp", "ix_to_landing", ixNode.Name, "落地", "udp_nonce_echo_required", "UDP connect 不证明 payload 可达"),
+				unverifiedIXLeg("udp", "end_to_end", entryNode.Name, "落地", "udp_nonce_echo_required", "未启用受控 UDP Echo"),
 			)
 			continue
 		}
 		result.Legs = append(result.Legs,
-				unverifiedIXLeg("udp", "gz_to_ix", entryNode.Name, ixNode.Name, "udp_segment_echo_unavailable", "IX 业务 Listener 会继续转发到落地，无独立 UDP Echo 响应时不能分段验证"),
-				h.echoIXLeg(profile.IXNodeID, "udp", "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort, nonce),
-				h.echoIXLeg(profile.EntryNodeID, "udp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "udp"), route.EntryPort, nonce),
+			unverifiedIXLeg("udp", "gz_to_ix", entryNode.Name, ixNode.Name, "udp_segment_echo_unavailable", "IX 业务 Listener 会继续转发到落地，无独立 UDP Echo 响应时不能分段验证"),
+			h.echoIXLeg(profile.IXNodeID, "udp", "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort, nonce),
+			h.echoIXLeg(profile.EntryNodeID, "udp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "udp"), route.EntryPort, nonce),
 		)
 	}
 	result.OverallStatus = overallIXProbeStatus(result.Legs)
 	result.CompletedTime = time.Now().UnixMilli()
-	stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: payloadEcho, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
-	if err := h.repo.SaveIXRouteDiagnosis(stored, result.Legs); err != nil {
-		return nil, err
+	if persistHistory {
+		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: payloadEcho, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
+		if err := h.repo.SaveIXRouteDiagnosis(stored, result.Legs); err != nil {
+			return nil, err
+		}
+		result.ID = stored.ID
 	}
-	result.ID = stored.ID
 	return result, nil
 }
 
