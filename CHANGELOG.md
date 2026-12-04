@@ -9,7 +9,11 @@
 - 对启用的 Forward 和 IX Route 增加 60 秒自动全链路检测、两次失败超时与
   两次成功恢复防抖。
 - 增加持久化、Generation-safe 的 Agent 心跳状态与依赖线路故障联动。
-- Schema 从 12 升至 13；业务配置、Lease、Runtime、流量和 Agent 身份保持兼容。
+- 单端口、隧道、多端口统一分组容器和页面工具栏；分组身份分别使用稳定
+  Node ID、Tunnel ID 和 PathProfile ID，业务数据与 CRUD 保持独立。
+- 统一单条与全面板流量重置语义，并阻止重置前的延迟 Agent 报告恢复业务
+  显示计数，同时保留配额、计费与历史统计。
+- Schema 从 12 升至 15；业务配置、Lease、Runtime、端口和 Agent 身份保持兼容。
 
 ## v1.0.0-rc.3
 

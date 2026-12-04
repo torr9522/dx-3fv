@@ -42,6 +42,7 @@ The liveness table may remain unused and does not alter Agent identity or
 business configuration.
 
 Together with the durable business-health snapshot introduced by
-DX3FV-AUTO-CHAIN-HEALTH, this release advances the database schema from 12 to
-13. Both tables are additive and are created by the existing portable
-`autoMigrateAll()` path for SQLite and PostgreSQL.
+DX3FV-AUTO-CHAIN-HEALTH, these two Issues advance the database schema from 12
+to 13. The complete v1.0.8 release reaches Schema 15 after the additive group
+metadata and traffic-reset barriers. All additions use the existing portable
+SQLite and PostgreSQL migration paths.
