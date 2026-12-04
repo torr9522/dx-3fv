@@ -53,3 +53,6 @@ Latest release-preparation issues:
 - `DX3FV-0076-unify-visible-brand-name.md`
 - `DX3FV-0077-forward-update-concurrency.md`
 - `DX3FV-0078-traffic-reset-dashboard-total.md`
+- `DX3FV-0079-status-zh.md`
+- `DX3FV-0080-auto-chain-health.md`
+- `DX3FV-0081-agent-liveness.md`

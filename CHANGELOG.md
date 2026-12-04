@@ -3,6 +3,14 @@
 本文件只概括公开里程碑，逐 Issue 证据位于 `docs/issues/`，完整时间线位于
 `docs/history/development-timeline.md`。
 
+## v1.0.8
+
+- 全站运行状态中文化，并分离业务配置状态、线路健康与 Runtime 状态。
+- 对启用的 Forward 和 IX Route 增加 60 秒自动全链路检测、两次失败超时与
+  两次成功恢复防抖。
+- 增加持久化、Generation-safe 的 Agent 心跳状态与依赖线路故障联动。
+- Schema 从 12 升至 13；业务配置、Lease、Runtime、流量和 Agent 身份保持兼容。
+
 ## v1.0.0-rc.3
 
 - 固定 Schema 12、Panel/Agent/GOST Runtime 和三种转发业务模型。
