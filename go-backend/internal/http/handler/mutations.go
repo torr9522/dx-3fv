@@ -2303,6 +2303,7 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tunnelID := asInt64(req["tunnelId"], 0)
+	groupID := asInt64(req["groupId"], 0)
 	direct := tunnelID <= 0
 	var tunnel *tunnelRecord
 	if direct {
@@ -2403,6 +2404,16 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		isNftTunnel, _, err = h.tunnelUsesNftables(tunnelID)
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
+	if groupID > 0 {
+		kind, identityID := repo.ForwardPageGroupTunnel, tunnelID
+		if direct {
+			kind, identityID = repo.ForwardPageGroupSingle, entryNodes[0]
+		}
+		if err := h.repo.ValidateForwardPageGroup(groupID, kind, identityID); err != nil {
+			response.WriteJSON(w, response.ErrDefault("所选业务分组与实际路径不一致"))
 			return
 		}
 	}
@@ -2512,6 +2523,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tunnelID := asInt64(req["tunnelId"], forward.TunnelID)
+	groupID := asInt64(req["groupId"], 0)
 	direct := forward.TunnelID <= 0
 	var tunnel *tunnelRecord
 	if direct {
@@ -2543,7 +2555,6 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	name := strings.TrimSpace(asString(req["name"]))
 	if name == "" {
 		name = forward.Name
@@ -2584,6 +2595,16 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		isNftTunnel, entryNodes, err = h.tunnelUsesNftables(tunnelID)
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
+	if groupID > 0 {
+		kind, identityID := repo.ForwardPageGroupTunnel, tunnelID
+		if direct {
+			kind, identityID = repo.ForwardPageGroupSingle, entryNodes[0]
+		}
+		if err := h.repo.ValidateForwardPageGroup(groupID, kind, identityID); err != nil {
+			response.WriteJSON(w, response.ErrDefault("所选业务分组与实际路径不一致"))
 			return
 		}
 	}

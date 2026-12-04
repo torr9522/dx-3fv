@@ -1,6 +1,7 @@
 import type {
   BatchOperationFailure,
   ForwardApiItem,
+  ForwardPageGroupApiItem,
   SpeedLimitApiItem,
 } from "@/api/types";
 
@@ -37,6 +38,7 @@ import { formatTraffic } from "@/utils/traffic";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
+import { ForwardGroupContainer } from "@/components/forward-group-layout";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -66,6 +68,7 @@ import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Accordion, AccordionItem } from "@/shadcn-bridge/heroui/accordion";
 import {
   createForward,
+  createForwardPageGroup,
   getForwardList,
   getSpeedLimitList,
   getPeerShareList,
@@ -73,9 +76,11 @@ import {
   updateForward,
   deleteForward,
   forceDeleteForward,
+  deleteForwardPageGroup,
   userTunnel,
   getTunnelList,
   getNodeList,
+  getForwardPageGroups,
   pauseForwardService,
   resumeForwardService,
   resetForwardFlow,
@@ -83,6 +88,7 @@ import {
   updateForwardOrder,
   getConfigByName,
   updateConfig,
+  updateForwardPageGroup,
 } from "@/api";
 import {
   type ForwardAddressItem,
@@ -176,6 +182,7 @@ interface Node {
 
 interface ForwardForm {
   id?: number;
+  groupId?: number | null;
   userId?: number;
   name: string;
   tunnelId: number | null;
@@ -201,6 +208,7 @@ interface ForwardUserGroup {
 
 interface ForwardTunnelGroup {
   tunnelKey: string;
+  tunnelId: number;
   tunnelName: string;
   tunnelTrafficRatio?: number;
   items: Forward[];
@@ -270,14 +278,13 @@ const normalizeForwardTunnelName = (tunnelName?: string): string => {
   return normalized || UNCATEGORIZED_FORWARD_TUNNEL_NAME;
 };
 
-const buildForwardTunnelGroupKey = (tunnelName?: string): string => {
-  const normalized = normalizeForwardTunnelName(tunnelName);
+const buildForwardTunnelGroupKey = (tunnelId?: number): string => {
+  const normalized = Number(tunnelId || 0);
 
-  if (normalized === UNCATEGORIZED_FORWARD_TUNNEL_NAME) {
+  if (!Number.isInteger(normalized) || normalized <= 0) {
     return "__uncategorized__";
   }
-
-  return normalized.toLocaleLowerCase();
+  return `tunnel:${normalized}`;
 };
 
 const compareForwardTunnelNameAsc = (a: string, b: string): number => {
@@ -506,7 +513,7 @@ const buildAvailableGroupData = (
 
   forwards.forEach((forward) => {
     const userId = forward.userId ?? 0;
-    const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelName);
+    const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelId);
 
     let set = availableTunnelKeysByUser.get(userId);
 
@@ -587,55 +594,59 @@ const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
   return (items || [])
     .filter((forward) => isTunnelForward(forward.tunnelId))
     .map((forward) => ({
-    id: forward.id,
-    name: forward.name,
-    tunnelId: forward.tunnelId ?? 0,
-    tunnelName: forward.tunnelName || "",
-    tunnelTrafficRatio: normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio),
-    inIp: forward.inIp || "",
-    inPort: forward.inPort ?? 0,
-    remoteAddr: forward.remoteAddr || "",
-    strategy: typeof forward.strategy === "string" ? forward.strategy : "fifo",
-    status: typeof forward.status === "number" ? forward.status : 0,
-    inFlow: forward.inFlow ?? 0,
-    outFlow: forward.outFlow ?? 0,
-    createdTime:
-      typeof forward.createdTime === "string" ? forward.createdTime : "",
-    userName:
-      typeof forward.userName === "string" ? forward.userName : undefined,
-    userId: typeof forward.userId === "number" ? forward.userId : undefined,
-    inx: typeof forward.inx === "number" ? forward.inx : undefined,
-    speedId:
-      typeof forward.speedId === "number" || forward.speedId === null
-        ? forward.speedId
-        : undefined,
-    ipMaxConn:
-      typeof forward.ipMaxConn === "number" ? forward.ipMaxConn : undefined,
-    ipSpeedId:
-      typeof forward.ipSpeedId === "number" || forward.ipSpeedId === null
-        ? forward.ipSpeedId
-        : undefined,
-    ipSpeedLimitName:
-      typeof forward.ipSpeedLimitName === "string"
-        ? forward.ipSpeedLimitName
-        : undefined,
-    maxConn: typeof forward.maxConn === "number" ? forward.maxConn : undefined,
-    proxyProtocol:
-      typeof forward.proxyProtocol === "number"
-        ? forward.proxyProtocol
-        : undefined,
-    proxyProtocolReceive:
-      typeof forward.proxyProtocolReceive === "number"
-        ? forward.proxyProtocolReceive
-        : 0,
-    proxyProtocolSend:
-      typeof forward.proxyProtocolSend === "number"
-        ? forward.proxyProtocolSend
-        : typeof forward.proxyProtocol === "number"
+      id: forward.id,
+      name: forward.name,
+      tunnelId: forward.tunnelId ?? 0,
+      tunnelName: forward.tunnelName || "",
+      tunnelTrafficRatio: normalizeTunnelTrafficRatio(
+        forward.tunnelTrafficRatio,
+      ),
+      inIp: forward.inIp || "",
+      inPort: forward.inPort ?? 0,
+      remoteAddr: forward.remoteAddr || "",
+      strategy:
+        typeof forward.strategy === "string" ? forward.strategy : "fifo",
+      status: typeof forward.status === "number" ? forward.status : 0,
+      inFlow: forward.inFlow ?? 0,
+      outFlow: forward.outFlow ?? 0,
+      createdTime:
+        typeof forward.createdTime === "string" ? forward.createdTime : "",
+      userName:
+        typeof forward.userName === "string" ? forward.userName : undefined,
+      userId: typeof forward.userId === "number" ? forward.userId : undefined,
+      inx: typeof forward.inx === "number" ? forward.inx : undefined,
+      speedId:
+        typeof forward.speedId === "number" || forward.speedId === null
+          ? forward.speedId
+          : undefined,
+      ipMaxConn:
+        typeof forward.ipMaxConn === "number" ? forward.ipMaxConn : undefined,
+      ipSpeedId:
+        typeof forward.ipSpeedId === "number" || forward.ipSpeedId === null
+          ? forward.ipSpeedId
+          : undefined,
+      ipSpeedLimitName:
+        typeof forward.ipSpeedLimitName === "string"
+          ? forward.ipSpeedLimitName
+          : undefined,
+      maxConn:
+        typeof forward.maxConn === "number" ? forward.maxConn : undefined,
+      proxyProtocol:
+        typeof forward.proxyProtocol === "number"
           ? forward.proxyProtocol
+          : undefined,
+      proxyProtocolReceive:
+        typeof forward.proxyProtocolReceive === "number"
+          ? forward.proxyProtocolReceive
           : 0,
-    serviceRunning: forward.status === 1,
-  }));
+      proxyProtocolSend:
+        typeof forward.proxyProtocolSend === "number"
+          ? forward.proxyProtocolSend
+          : typeof forward.proxyProtocol === "number"
+            ? forward.proxyProtocol
+            : 0,
+      serviceRunning: forward.status === 1,
+    }));
 };
 
 const SortableTunnelGroupContainer = ({
@@ -644,22 +655,22 @@ const SortableTunnelGroupContainer = ({
   collapsed,
   onToggleCollapsed,
   wrapperClassName,
-  headerClassName,
-  titleClassName,
-  countClassName,
   bodyClassName,
   children,
+  onAddBusiness,
+  onEditGroup,
+  onDeleteGroup,
 }: {
   groupUserId: number;
   tunnel: ForwardTunnelGroup;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   wrapperClassName: string;
-  headerClassName: string;
-  titleClassName: string;
-  countClassName: string;
   bodyClassName: string;
   children: React.ReactNode;
+  onAddBusiness: () => void;
+  onEditGroup?: () => void;
+  onDeleteGroup?: () => void;
 }) => {
   const sortableId = buildTunnelGroupSortableId(groupUserId, tunnel.tunnelKey);
   const {
@@ -687,55 +698,30 @@ const SortableTunnelGroupContainer = ({
 
   return (
     <div ref={setNodeRef} className={wrapperClassName} style={style}>
-      <div className={headerClassName}>
-        <div className="flex items-center gap-2 min-w-0">
-          <Button
-            isIconOnly
-            aria-label={collapsed ? "展开分组" : "折叠分组"}
-            className="h-7 w-7 min-w-7"
-            size="sm"
-            variant="light"
-            onPress={onToggleCollapsed}
-          >
-            <svg
-              aria-hidden="true"
-              className={`h-4 w-4 transition-transform ${collapsed ? "-rotate-90" : "rotate-0"}`}
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-              viewBox="0 0 24 24"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </Button>
-          {/* 倍率 */}
-          <span className={titleClassName}>{tunnel.tunnelName}</span>
-          <span className="text-default-500 font-semibold text-[10px] mr-1.5">
-            [{formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}]
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className={countClassName}>{tunnel.items.length} 条规则</span>
+      <ForwardGroupContainer
+        collapsed={collapsed}
+        count={tunnel.items.length}
+        description={`稳定隧道路径 #${tunnel.tunnelId} · 流量倍率 ${formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}`}
+        dragHandle={
           <div
-            className="cursor-grab active:cursor-grabbing p-1 text-default-400 hover:text-default-600 transition-colors"
+            className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
             title="拖拽分组排序"
             {...attributes}
             {...listeners}
           >
-            <svg
-              aria-hidden="true"
-              className="w-4 h-4"
-              fill="currentColor"
-              viewBox="0 0 20 20"
-            >
-              <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
-            </svg>
+            <span aria-hidden="true">⠿</span>
           </div>
-        </div>
-      </div>
-      {!collapsed && <div className={bodyClassName}>{children}</div>}
+        }
+        name={tunnel.tunnelName}
+        statusColor="primary"
+        statusText="路径已配置"
+        onAddBusiness={onAddBusiness}
+        onDelete={onDeleteGroup}
+        onEdit={onEditGroup}
+        onToggle={onToggleCollapsed}
+      >
+        <div className={bodyClassName}>{children}</div>
+      </ForwardGroupContainer>
     </div>
   );
 };
@@ -895,7 +881,11 @@ const SortableTableRow = ({
             size="sm"
             onValueChange={() => handleServiceToggle(forward)}
           />
-          <Chip color={getBusinessStatusDisplay(forward.status).color} size="sm" variant="flat">
+          <Chip
+            color={getBusinessStatusDisplay(forward.status).color}
+            size="sm"
+            variant="flat"
+          >
             业务状态：{getBusinessStatusDisplay(forward.status).text}
           </Chip>
           <BusinessHealthSummary compact health={health} />
@@ -1154,7 +1144,11 @@ const SortableCompactTableRow = ({
             size="sm"
             onValueChange={() => handleServiceToggle(forward)}
           />
-          <Chip color={getBusinessStatusDisplay(forward.status).color} size="sm" variant="flat">
+          <Chip
+            color={getBusinessStatusDisplay(forward.status).color}
+            size="sm"
+            variant="flat"
+          >
             业务状态：{getBusinessStatusDisplay(forward.status).text}
           </Chip>
           <BusinessHealthSummary compact health={health} />
@@ -1342,6 +1336,9 @@ export default function ForwardPage() {
   const [forwards, setForwards] = useState<Forward[]>([]);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
   const [allTunnels, setAllTunnels] = useState<Tunnel[]>([]);
+  const [forwardGroups, setForwardGroups] = useState<ForwardPageGroupApiItem[]>(
+    [],
+  );
   const [nodes, setNodes] = useState<Node[]>([]);
   const [speedLimits, setSpeedLimits] = useState<SpeedLimitApiItem[]>([]);
   //   const isMobile = useMobileBreakpoint();
@@ -1368,6 +1365,16 @@ export default function ForwardPage() {
 
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
+  const [groupScopeId, setGroupScopeId] = useState<number | null>(null);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupForm, setGroupForm] = useState({
+    id: 0,
+    name: "",
+    tunnelId: 0,
+  });
+  const [groupToDelete, setGroupToDelete] =
+    useState<ForwardPageGroupApiItem | null>(null);
   // isFilterModalOpen removed
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [resetFlowModalOpen, setResetFlowModalOpen] = useState(false);
@@ -1456,6 +1463,7 @@ export default function ForwardPage() {
 
   // 表单状态
   const [form, setForm] = useState<ForwardForm>({
+    groupId: null,
     name: "",
     tunnelId: null,
     inPort: null,
@@ -1475,7 +1483,9 @@ export default function ForwardPage() {
 
   // 表单验证错误
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
-  const [landingErrors, setLandingErrors] = useState<Array<{ host?: string; port?: string }>>([]);
+  const [landingErrors, setLandingErrors] = useState<
+    Array<{ host?: string; port?: string }>
+  >([]);
 
   // 批量操作相关状态
   const [selectMode, setSelectMode] = useState(false);
@@ -2092,9 +2102,10 @@ export default function ForwardPage() {
     async (lod = true) => {
       setLoading(lod);
       try {
-        const [tunnelsRes, speedLimitsRes] = await Promise.all([
+        const [tunnelsRes, speedLimitsRes, groupsRes] = await Promise.all([
           userTunnel(),
           getSpeedLimitList(),
+          getForwardPageGroups("tunnel"),
         ]);
         const [allTunnelsRes, nodesRes] = await Promise.allSettled([
           getTunnelList(),
@@ -2121,6 +2132,11 @@ export default function ForwardPage() {
 
         if (speedLimitsRes.code === 0) {
           setSpeedLimits(speedLimitsRes.data || []);
+        }
+        if (groupsRes.code === 0) {
+          setForwardGroups(groupsRes.data || []);
+        } else {
+          toast.error(groupsRes.msg || "获取隧道路径分组失败");
         }
       } catch {
         toast.error("加载数据失败");
@@ -2197,6 +2213,9 @@ export default function ForwardPage() {
     if (!form.tunnelId) {
       newErrors.tunnelId = "请选择关联隧道";
     }
+    if (!form.groupId) {
+      newErrors.groupId = "请选择路径分组";
+    }
 
     if (
       form.inPort !== null &&
@@ -2223,13 +2242,64 @@ export default function ForwardPage() {
     return Object.keys(newErrors).length === 0;
   };
 
+  const openNewForwardGroup = () => {
+    setGroupForm({ id: 0, name: "", tunnelId: 0 });
+    setGroupModalOpen(true);
+  };
+
+  const openEditForwardGroup = (group: ForwardPageGroupApiItem) => {
+    setGroupForm({ id: group.id, name: group.name, tunnelId: group.tunnelId });
+    setGroupModalOpen(true);
+  };
+
+  const submitForwardGroup = async () => {
+    if (!groupForm.name.trim() || (!groupForm.id && !groupForm.tunnelId)) {
+      toast.error("请填写分组名称并选择实际隧道路径");
+      return;
+    }
+    setGroupSaving(true);
+    const result = groupForm.id
+      ? await updateForwardPageGroup(groupForm.id, groupForm.name.trim())
+      : await createForwardPageGroup({
+          kind: "tunnel",
+          name: groupForm.name.trim(),
+          tunnelId: groupForm.tunnelId,
+        });
+
+    setGroupSaving(false);
+    if (result.code !== 0) {
+      toast.error(result.msg || "保存隧道路径失败");
+      return;
+    }
+    toast.success(groupForm.id ? "路径名称已更新" : "隧道路径已创建");
+    setGroupModalOpen(false);
+    await loadData(false);
+  };
+
+  const confirmDeleteForwardGroup = async () => {
+    if (!groupToDelete) return;
+    setGroupSaving(true);
+    const result = await deleteForwardPageGroup(groupToDelete.id);
+
+    setGroupSaving(false);
+    if (result.code !== 0) {
+      toast.error(result.msg || "删除隧道路径失败");
+      return;
+    }
+    toast.success("隧道路径已删除");
+    setGroupToDelete(null);
+    await loadData(false);
+  };
+
   // 新增规则
-  const handleAdd = () => {
+  const handleAdd = (tunnelId?: number, groupId?: number) => {
     setIsEdit(false);
     setInIpTouched(false);
+    setGroupScopeId(groupId || null);
     setForm({
+      groupId: groupId || null,
       name: "",
-      tunnelId: null,
+      tunnelId: tunnelId || null,
       inPort: null,
       inIp: "",
       landingTargets: [emptyLandingTarget()],
@@ -2251,8 +2321,12 @@ export default function ForwardPage() {
   const handleEdit = (forward: Forward) => {
     setIsEdit(true);
     setInIpTouched(false);
+    setGroupScopeId(null);
     setForm({
       id: forward.id,
+      groupId:
+        forwardGroups.find((group) => group.tunnelId === forward.tunnelId)
+          ?.id || null,
       userId: forward.userId,
       name: forward.name,
       tunnelId: forward.tunnelId,
@@ -2395,6 +2469,9 @@ export default function ForwardPage() {
   // 处理隧道选择变化
   const handleTunnelChange = (tunnelId: string) => {
     const nextTunnelId = parseInt(tunnelId);
+    const nextGroup = forwardGroups.find(
+      (group) => group.tunnelId === nextTunnelId,
+    );
     const options = tunnelInIpOptionMap.get(nextTunnelId) || [];
 
     setInIpTouched(false);
@@ -2404,6 +2481,7 @@ export default function ForwardPage() {
 
       return {
         ...prev,
+        groupId: nextGroup?.id || null,
         tunnelId: nextTunnelId,
         inIp: tunnelChanged ? "" : options.includes(prev.inIp) ? prev.inIp : "",
       };
@@ -2429,6 +2507,7 @@ export default function ForwardPage() {
       if (isEdit) {
         const updateData = {
           id: form.id,
+          groupId: form.groupId || undefined,
           name: form.name,
           tunnelId: form.tunnelId,
           inPort: form.inPort,
@@ -2447,6 +2526,7 @@ export default function ForwardPage() {
         res = await updateForward(updateData);
       } else {
         const createData = {
+          groupId: form.groupId || undefined,
           name: form.name,
           tunnelId: form.tunnelId,
           inPort: form.inPort,
@@ -3180,10 +3260,10 @@ export default function ForwardPage() {
     const activeUserId = activeForward?.userId ?? 0;
     const overUserId = overForward?.userId ?? 0;
     const activeTunnelGroupKey = buildForwardTunnelGroupKey(
-      activeForward?.tunnelName,
+      activeForward?.tunnelId,
     );
     const overTunnelGroupKey = buildForwardTunnelGroupKey(
-      overForward?.tunnelName,
+      overForward?.tunnelId,
     );
 
     // 非精简模式仅允许在同一用户+隧道分组内拖拽，避免混排
@@ -3564,6 +3644,10 @@ export default function ForwardPage() {
     () => buildAvailableGroupData(forwards),
     [forwards],
   );
+  const forwardGroupByTunnelId = useMemo(
+    () => new Map(forwardGroups.map((group) => [group.tunnelId, group])),
+    [forwardGroups],
+  );
 
   const sanitizedGroupOrderMap = useMemo(
     () =>
@@ -3634,8 +3718,11 @@ export default function ForwardPage() {
     orderedForwards.forEach((forward) => {
       const userId = forward.userId ?? 0;
       const userName = normalizeForwardUserName(forward.userName);
-      const tunnelName = normalizeForwardTunnelName(forward.tunnelName);
-      const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelName);
+      const tunnelName = normalizeForwardTunnelName(
+        forwardGroupByTunnelId.get(forward.tunnelId)?.name ||
+          forward.tunnelName,
+      );
+      const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelId);
 
       let existingGroup = userGroupMap.get(userId);
 
@@ -3658,6 +3745,7 @@ export default function ForwardPage() {
       if (!existingTunnelGroup) {
         existingGroup.tunnelMap.set(tunnelKey, {
           tunnelKey,
+          tunnelId: forward.tunnelId,
           tunnelName,
           tunnelTrafficRatio: normalizeTunnelTrafficRatio(
             forward.tunnelTrafficRatio,
@@ -3752,7 +3840,13 @@ export default function ForwardPage() {
     });
 
     return groups;
-  }, [orderedForwards, isAdmin, tokenUserId, sanitizedGroupOrderMap]);
+  }, [
+    orderedForwards,
+    isAdmin,
+    tokenUserId,
+    sanitizedGroupOrderMap,
+    forwardGroupByTunnelId,
+  ]);
 
   const sortedForwards = useMemo(() => {
     if (compactMode) {
@@ -4289,6 +4383,16 @@ export default function ForwardPage() {
               </>
             ) : (
               <>
+                <Button
+                  isIconOnly
+                  aria-label="刷新"
+                  size="sm"
+                  title="刷新"
+                  variant="flat"
+                  onPress={() => void loadData()}
+                >
+                  <span aria-hidden="true">↻</span>
+                </Button>
                 {/* 显示模式切换按钮 */}
                 <Button
                   isIconOnly
@@ -4354,10 +4458,20 @@ export default function ForwardPage() {
                   color="primary"
                   size="sm"
                   variant="flat"
-                  onPress={handleAdd}
+                  onPress={() => handleAdd()}
                 >
-                  新增
+                  新增业务
                 </Button>
+                {isAdmin && (
+                  <Button
+                    color="primary"
+                    size="sm"
+                    variant="flat"
+                    onPress={openNewForwardGroup}
+                  >
+                    新增路径
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -4378,6 +4492,48 @@ export default function ForwardPage() {
             size="sm"
             value={batchProgress.percent}
           />
+        </div>
+      )}
+
+      {forwardGroups.some((group) => group.businessCount === 0) && (
+        <div className="mb-4 space-y-4">
+          {forwardGroups
+            .filter(
+              (group) =>
+                group.businessCount === 0 &&
+                tunnels.some((tunnel) => tunnel.id === group.tunnelId),
+            )
+            .map((group) => {
+              const collapseKey = `empty:${group.id}`;
+              const collapsed = collapsedTunnelGroups[collapseKey] === true;
+
+              return (
+                <ForwardGroupContainer
+                  key={collapseKey}
+                  collapsed={collapsed}
+                  count={0}
+                  description={`${group.entryNodeName || `Node #${group.entryNodeId}`} → ${group.ixNodeName || `Node #${group.ixNodeId}`}`}
+                  name={group.name}
+                  statusColor={group.status === 1 ? "success" : "default"}
+                  statusText={group.status === 1 ? "已启用" : "已停用"}
+                  onAddBusiness={() => handleAdd(group.tunnelId, group.id)}
+                  onDelete={isAdmin ? () => setGroupToDelete(group) : undefined}
+                  onEdit={
+                    isAdmin ? () => openEditForwardGroup(group) : undefined
+                  }
+                  onToggle={() =>
+                    setCollapsedTunnelGroups((current) => ({
+                      ...current,
+                      [collapseKey]: !collapsed,
+                    }))
+                  }
+                >
+                  <div className="border-t border-divider py-8 text-center text-sm text-default-500">
+                    当前路径还没有业务
+                  </div>
+                </ForwardGroupContainer>
+              );
+            })}
         </div>
       )}
 
@@ -4629,18 +4785,31 @@ export default function ForwardPage() {
                                 tunnel.tunnelKey,
                               )
                             ] === true;
+                          const pageGroup = forwardGroupByTunnelId.get(
+                            tunnel.tunnelId,
+                          );
 
                           return (
                             <SortableTunnelGroupContainer
                               key={`grouped-table-${group.userId}-${tunnel.tunnelKey}`}
                               bodyClassName=""
                               collapsed={collapsed}
-                              countClassName="text-xs text-default-600"
                               groupUserId={group.userId}
-                              headerClassName="flex items-center justify-between border-b border-white/20 dark:border-white/10 bg-white/20 dark:bg-black/20 backdrop-blur-3xl px-4 py-2.5"
-                              titleClassName="truncate text-sm font-semibold text-default-700"
                               tunnel={tunnel}
                               wrapperClassName="rounded-2xl border border-white/80 dark:border-white/10 bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl shadow-[0_15px_35px_rgba(0,0,0,0.1)]"
+                              onAddBusiness={() =>
+                                handleAdd(tunnel.tunnelId, pageGroup?.id)
+                              }
+                              onDeleteGroup={
+                                isAdmin && pageGroup
+                                  ? () => setGroupToDelete(pageGroup)
+                                  : undefined
+                              }
+                              onEditGroup={
+                                isAdmin && pageGroup
+                                  ? () => openEditForwardGroup(pageGroup)
+                                  : undefined
+                              }
                               onToggleCollapsed={() =>
                                 toggleTunnelGroupCollapsed(
                                   group.userId,
@@ -4855,18 +5024,31 @@ export default function ForwardPage() {
                               tunnel.tunnelKey,
                             )
                           ] === true;
+                        const pageGroup = forwardGroupByTunnelId.get(
+                          tunnel.tunnelId,
+                        );
 
                         return (
                           <SortableTunnelGroupContainer
                             key={`direct-group-${group.userId}-${tunnel.tunnelKey}`}
                             bodyClassName="p-3"
                             collapsed={collapsed}
-                            countClassName="text-xs text-default-600"
                             groupUserId={group.userId}
-                            headerClassName="flex items-center justify-between rounded-lg bg-white/10 dark:bg-black/10 backdrop-blur-md border border-white/20 dark:border-white/10 px-3 py-2"
-                            titleClassName="truncate text-sm font-semibold text-default-700"
                             tunnel={tunnel}
                             wrapperClassName="rounded-xl border border-divider bg-white/5 dark:bg-black/5 space-y-3"
+                            onAddBusiness={() =>
+                              handleAdd(tunnel.tunnelId, pageGroup?.id)
+                            }
+                            onDeleteGroup={
+                              isAdmin && pageGroup
+                                ? () => setGroupToDelete(pageGroup)
+                                : undefined
+                            }
+                            onEditGroup={
+                              isAdmin && pageGroup
+                                ? () => openEditForwardGroup(pageGroup)
+                                : undefined
+                            }
                             onToggleCollapsed={() =>
                               toggleTunnelGroupCollapsed(
                                 group.userId,
@@ -4920,6 +5102,104 @@ export default function ForwardPage() {
         </Card>
       )}
 
+      <Modal
+        isOpen={groupModalOpen}
+        placement="center"
+        size="md"
+        onOpenChange={setGroupModalOpen}
+      >
+        <ModalContent>
+          <ModalHeader>
+            {groupForm.id ? "重命名隧道路径" : "新增隧道路径"}
+          </ModalHeader>
+          <ModalBody className="gap-4">
+            <Input
+              label="分组名称"
+              value={groupForm.name}
+              variant="bordered"
+              onChange={(event) =>
+                setGroupForm((current) => ({
+                  ...current,
+                  name: event.target.value,
+                }))
+              }
+            />
+            {!groupForm.id && (
+              <Select
+                label="实际 GZ 到 IX 隧道"
+                selectedKeys={
+                  groupForm.tunnelId ? [String(groupForm.tunnelId)] : []
+                }
+                variant="bordered"
+                onSelectionChange={(keys) =>
+                  setGroupForm((current) => ({
+                    ...current,
+                    tunnelId: Number(Array.from(keys)[0] || 0),
+                  }))
+                }
+              >
+                {allTunnels
+                  .filter(
+                    (tunnel) =>
+                      !forwardGroups.some(
+                        (group) => group.tunnelId === tunnel.id,
+                      ),
+                  )
+                  .map((tunnel) => (
+                    <SelectItem key={tunnel.id} textValue={tunnel.name}>
+                      {tunnel.name}
+                    </SelectItem>
+                  ))}
+              </Select>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={() => setGroupModalOpen(false)}>
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={groupSaving}
+              onPress={() => void submitForwardGroup()}
+            >
+              {groupForm.id ? "保存修改" : "创建路径"}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(groupToDelete)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && !groupSaving) setGroupToDelete(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>删除隧道路径</ModalHeader>
+          <ModalBody>
+            仅空路径可以删除。仍有业务时系统会阻止删除，不会删除或重建任何业务。
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={groupSaving}
+              variant="light"
+              onPress={() => setGroupToDelete(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="danger"
+              isLoading={groupSaving}
+              onPress={() => void confirmDeleteForwardGroup()}
+            >
+              删除路径
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
       {/* 新增/编辑模态框 */}
       <Modal
         backdrop="blur"
@@ -4963,25 +5243,34 @@ export default function ForwardPage() {
                         ? "更改隧道将释放原端口并在新隧道分配端口"
                         : undefined
                     }
-                    errorMessage={errors.tunnelId}
-                    isInvalid={!!errors.tunnelId}
-                    label="选择隧道"
-                    placeholder="请选择关联的隧道"
-                    selectedKeys={
-                      form.tunnelId ? [form.tunnelId.toString()] : []
-                    }
+                    errorMessage={errors.groupId || errors.tunnelId}
+                    isDisabled={Boolean(groupScopeId) && !isEdit}
+                    isInvalid={!!errors.groupId || !!errors.tunnelId}
+                    label="路径分组"
+                    placeholder="请选择实际 GZ 到 IX 路径"
+                    selectedKeys={form.groupId ? [form.groupId.toString()] : []}
                     variant="bordered"
                     onSelectionChange={(keys) => {
-                      const selectedKey = Array.from(keys)[0] as string;
+                      const selectedKey = Number(Array.from(keys)[0] || 0);
+                      const selectedGroup = forwardGroups.find(
+                        (group) => group.id === selectedKey,
+                      );
 
-                      if (selectedKey) {
-                        handleTunnelChange(selectedKey);
+                      if (selectedGroup) {
+                        handleTunnelChange(String(selectedGroup.tunnelId));
                       }
                     }}
                   >
-                    {tunnels.map((tunnel) => (
-                      <SelectItem key={tunnel.id}>{tunnel.name}</SelectItem>
-                    ))}
+                    {forwardGroups
+                      .filter((group) =>
+                        tunnels.some((tunnel) => tunnel.id === group.tunnelId),
+                      )
+                      .map((group) => (
+                        <SelectItem key={group.id} textValue={group.name}>
+                          {group.name}（{group.entryNodeName} →{" "}
+                          {group.ixNodeName}）
+                        </SelectItem>
+                      ))}
                   </Select>
 
                   <Input
@@ -5323,9 +5612,7 @@ export default function ForwardPage() {
           {(onClose) => (
             <>
               <ModalHeader className="flex flex-col gap-1">
-                <h2 className="text-lg font-bold text-secondary">
-                  确认重置
-                </h2>
+                <h2 className="text-lg font-bold text-secondary">确认重置</h2>
               </ModalHeader>
               <ModalBody>
                 <p className="text-default-600">
@@ -5580,7 +5867,8 @@ export default function ForwardPage() {
             {importFormat === "flvx" ? (
               <>
                 <p className="text-small text-default-500">
-                  格式：目标地址|规则名称|入口端口，每行一个；入口端口留空将随机分配 10000-65535 可用端口
+                  格式：目标地址|规则名称|入口端口，每行一个；入口端口留空将随机分配
+                  10000-65535 可用端口
                 </p>
                 <p className="text-small text-default-400">
                   目标地址支持单个地址(如：example.com:8080)或多个地址用逗号分隔(如：3.3.3.3:3,4.4.4.4:4)
@@ -5592,7 +5880,8 @@ export default function ForwardPage() {
                   ny格式：JSON对象，支持多个目标地址（负载均衡），按所选隧道导入
                 </p>
                 <p className="text-small text-default-400">
-                  格式：&#123;&quot;dest&quot;:[&quot;地址:端口&quot;],&quot;listen_port&quot;:端口,&quot;name&quot;:&quot;名称&quot;&#125;（listen_port 可省略，随机分配 10000-65535 可用端口）
+                  格式：&#123;&quot;dest&quot;:[&quot;地址:端口&quot;],&quot;listen_port&quot;:端口,&quot;name&quot;:&quot;名称&quot;&#125;（listen_port
+                  可省略，随机分配 10000-65535 可用端口）
                 </p>
               </>
             )}
@@ -5828,414 +6117,235 @@ export default function ForwardPage() {
                   ruleName={currentDiagnosisForward?.name || "-"}
                   timedOut={diagnosisProgress.timedOut}
                 />
-                {showLegacyDiagnosisLayout && (diagnosisResult ? (
-                  <div className="space-y-4">
-                    {diagnosisLoading && (
-                      <div className="flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 px-3 py-2">
-                        <div className="flex items-center gap-2 text-sm text-primary">
-                          <Spinner size="sm" />
-                          <span>
-                            正在诊断 {diagnosisProgress.completed}/
+                {showLegacyDiagnosisLayout &&
+                  (diagnosisResult ? (
+                    <div className="space-y-4">
+                      {diagnosisLoading && (
+                        <div className="flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 px-3 py-2">
+                          <div className="flex items-center gap-2 text-sm text-primary">
+                            <Spinner size="sm" />
+                            <span>
+                              正在诊断 {diagnosisProgress.completed}/
+                              {diagnosisProgress.total > 0
+                                ? diagnosisProgress.total
+                                : "?"}
+                            </span>
+                          </div>
+                          <Chip color="primary" size="sm" variant="flat">
+                            流式更新中
+                          </Chip>
+                        </div>
+                      )}
+
+                      {diagnosisProgress.timedOut && (
+                        <Alert
+                          color="warning"
+                          description="诊断超时（单条30秒 / 整体2分钟），以下为当前已完成结果。"
+                          title="诊断超时"
+                          variant="flat"
+                        />
+                      )}
+
+                      {/* 统计摘要 */}
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="text-center p-3 bg-default-100 rounded-lg border border-divider">
+                          <div className="text-2xl font-bold text-foreground">
                             {diagnosisProgress.total > 0
                               ? diagnosisProgress.total
-                              : "?"}
-                          </span>
+                              : diagnosisResult.results.length}
+                          </div>
+                          <div className="text-xs text-default-500 mt-1">
+                            总测试数
+                          </div>
                         </div>
-                        <Chip color="primary" size="sm" variant="flat">
-                          流式更新中
-                        </Chip>
-                      </div>
-                    )}
-
-                    {diagnosisProgress.timedOut && (
-                      <Alert
-                        color="warning"
-                        description="诊断超时（单条30秒 / 整体2分钟），以下为当前已完成结果。"
-                        title="诊断超时"
-                        variant="flat"
-                      />
-                    )}
-
-                    {/* 统计摘要 */}
-                    <div className="grid grid-cols-3 gap-3">
-                      <div className="text-center p-3 bg-default-100 rounded-lg border border-divider">
-                        <div className="text-2xl font-bold text-foreground">
-                          {diagnosisProgress.total > 0
-                            ? diagnosisProgress.total
-                            : diagnosisResult.results.length}
+                        <div className="text-center p-3 bg-success-50 dark:bg-success-900/20 rounded-lg border border-success-200 dark:border-success-700">
+                          <div className="text-2xl font-bold text-success-600 dark:text-success-400">
+                            {diagnosisProgress.completed > 0 ||
+                            diagnosisProgress.total > 0
+                              ? diagnosisProgress.success
+                              : diagnosisResult.results.filter((r) => r.success)
+                                  .length}
+                          </div>
+                          <div className="text-xs text-success-600 dark:text-success-400/80 mt-1">
+                            成功
+                          </div>
                         </div>
-                        <div className="text-xs text-default-500 mt-1">
-                          总测试数
-                        </div>
-                      </div>
-                      <div className="text-center p-3 bg-success-50 dark:bg-success-900/20 rounded-lg border border-success-200 dark:border-success-700">
-                        <div className="text-2xl font-bold text-success-600 dark:text-success-400">
-                          {diagnosisProgress.completed > 0 ||
-                          diagnosisProgress.total > 0
-                            ? diagnosisProgress.success
-                            : diagnosisResult.results.filter((r) => r.success)
-                                .length}
-                        </div>
-                        <div className="text-xs text-success-600 dark:text-success-400/80 mt-1">
-                          成功
+                        <div className="text-center p-3 bg-danger-50 dark:bg-danger-900/20 rounded-lg border border-danger-200 dark:border-danger-700">
+                          <div className="text-2xl font-bold text-danger-600 dark:text-danger-400">
+                            {diagnosisProgress.completed > 0 ||
+                            diagnosisProgress.total > 0
+                              ? diagnosisProgress.failed
+                              : diagnosisResult.results.filter(
+                                  (r) => !r.success,
+                                ).length}
+                          </div>
+                          <div className="text-xs text-danger-600 dark:text-danger-400/80 mt-1">
+                            失败
+                          </div>
                         </div>
                       </div>
-                      <div className="text-center p-3 bg-danger-50 dark:bg-danger-900/20 rounded-lg border border-danger-200 dark:border-danger-700">
-                        <div className="text-2xl font-bold text-danger-600 dark:text-danger-400">
-                          {diagnosisProgress.completed > 0 ||
-                          diagnosisProgress.total > 0
-                            ? diagnosisProgress.failed
-                            : diagnosisResult.results.filter((r) => !r.success)
-                                .length}
-                        </div>
-                        <div className="text-xs text-danger-600 dark:text-danger-400/80 mt-1">
-                          失败
-                        </div>
-                      </div>
-                    </div>
 
-                    {/* 桌面端表格展示 */}
-                    <div className="hidden md:block space-y-3">
-                      {(() => {
-                        // 使用后端返回的 chainType 和 inx 字段进行分组
-                        const groupedResults = {
-                          entry: diagnosisResult.results.filter(
-                            (r) => r.fromChainType === 1,
-                          ),
-                          chains: {} as Record<
-                            number,
-                            typeof diagnosisResult.results
-                          >,
-                          exit: diagnosisResult.results.filter(
-                            (r) => r.fromChainType === 3,
-                          ),
-                        };
+                      {/* 桌面端表格展示 */}
+                      <div className="hidden md:block space-y-3">
+                        {(() => {
+                          // 使用后端返回的 chainType 和 inx 字段进行分组
+                          const groupedResults = {
+                            entry: diagnosisResult.results.filter(
+                              (r) => r.fromChainType === 1,
+                            ),
+                            chains: {} as Record<
+                              number,
+                              typeof diagnosisResult.results
+                            >,
+                            exit: diagnosisResult.results.filter(
+                              (r) => r.fromChainType === 3,
+                            ),
+                          };
 
-                        // 按 inx 分组链路测试
-                        diagnosisResult.results.forEach((r) => {
-                          if (r.fromChainType === 2 && r.fromInx != null) {
-                            if (!groupedResults.chains[r.fromInx]) {
-                              groupedResults.chains[r.fromInx] = [];
+                          // 按 inx 分组链路测试
+                          diagnosisResult.results.forEach((r) => {
+                            if (r.fromChainType === 2 && r.fromInx != null) {
+                              if (!groupedResults.chains[r.fromInx]) {
+                                groupedResults.chains[r.fromInx] = [];
+                              }
+                              groupedResults.chains[r.fromInx].push(r);
                             }
-                            groupedResults.chains[r.fromInx].push(r);
-                          }
-                        });
+                          });
 
-                        const renderTableSection = (
-                          title: string,
-                          results: typeof diagnosisResult.results,
-                        ) => {
-                          if (results.length === 0) return null;
+                          const renderTableSection = (
+                            title: string,
+                            results: typeof diagnosisResult.results,
+                          ) => {
+                            if (results.length === 0) return null;
 
-                          return (
-                            <div
-                              key={title}
-                              className="border border-divider rounded-lg overflow-hidden"
-                            >
-                              <div className="bg-primary/10 dark:bg-primary/20 px-3 py-2 border-b border-divider">
-                                <h3 className="text-sm font-semibold text-primary">
-                                  {title}
-                                </h3>
-                              </div>
-                              <table className="w-full text-sm">
-                                <thead className="bg-default-100">
-                                  <tr>
-                                    <th className="px-3 py-2 text-left font-semibold text-xs">
-                                      路径
-                                    </th>
-                                    <th className="px-3 py-2 text-center font-semibold text-xs w-20">
-                                      状态
-                                    </th>
-                                    <th className="px-3 py-2 text-center font-semibold text-xs w-24">
-                                      延迟(ms)
-                                    </th>
-                                    <th className="px-3 py-2 text-center font-semibold text-xs w-24">
-                                      丢包率
-                                    </th>
-                                    <th className="px-3 py-2 text-center font-semibold text-xs w-20">
-                                      质量
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-divider bg-content1">
-                                  {results.map((result, index) => {
-                                    const isDiagnosing = Boolean(
-                                      result.diagnosing,
-                                    );
-                                    const isSuccess = result.success === true;
-                                    const quality =
-                                      getForwardDiagnosisQualityDisplay(
-                                        result.averageTime,
-                                        result.packetLoss,
+                            return (
+                              <div
+                                key={title}
+                                className="border border-divider rounded-lg overflow-hidden"
+                              >
+                                <div className="bg-primary/10 dark:bg-primary/20 px-3 py-2 border-b border-divider">
+                                  <h3 className="text-sm font-semibold text-primary">
+                                    {title}
+                                  </h3>
+                                </div>
+                                <table className="w-full text-sm">
+                                  <thead className="bg-default-100">
+                                    <tr>
+                                      <th className="px-3 py-2 text-left font-semibold text-xs">
+                                        路径
+                                      </th>
+                                      <th className="px-3 py-2 text-center font-semibold text-xs w-20">
+                                        状态
+                                      </th>
+                                      <th className="px-3 py-2 text-center font-semibold text-xs w-24">
+                                        延迟(ms)
+                                      </th>
+                                      <th className="px-3 py-2 text-center font-semibold text-xs w-24">
+                                        丢包率
+                                      </th>
+                                      <th className="px-3 py-2 text-center font-semibold text-xs w-20">
+                                        质量
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-divider bg-content1">
+                                    {results.map((result, index) => {
+                                      const isDiagnosing = Boolean(
+                                        result.diagnosing,
                                       );
+                                      const isSuccess = result.success === true;
+                                      const quality =
+                                        getForwardDiagnosisQualityDisplay(
+                                          result.averageTime,
+                                          result.packetLoss,
+                                        );
 
-                                    return (
-                                      <tr
-                                        key={index}
-                                        className={`hover:bg-default-50 dark:hover:bg-gray-700/50 ${
-                                          isDiagnosing
-                                            ? "bg-warning-50 dark:bg-warning-900/20"
-                                            : isSuccess
-                                              ? "bg-content1"
-                                              : "bg-danger-50 dark:bg-danger-900/30"
-                                        }`}
-                                      >
-                                        <td className="px-3 py-2">
-                                          <div className="flex items-center gap-2">
-                                            {isDiagnosing ? (
-                                              <Spinner size="sm" />
-                                            ) : (
-                                              <span
-                                                className={`w-5 h-5 rounded-full flex items-center justify-center text-xs ${
-                                                  isSuccess
-                                                    ? "bg-success text-white"
-                                                    : "bg-danger text-white"
-                                                }`}
-                                              >
-                                                {isSuccess ? "✓" : "✗"}
-                                              </span>
-                                            )}
-                                            <div className="flex-1 min-w-0">
-                                              <div className="font-medium text-foreground truncate">
-                                                {result.description}
-                                              </div>
-                                              <div className="text-xs text-default-500 truncate">
-                                                {result.targetIp}:
-                                                {result.targetPort}
+                                      return (
+                                        <tr
+                                          key={index}
+                                          className={`hover:bg-default-50 dark:hover:bg-gray-700/50 ${
+                                            isDiagnosing
+                                              ? "bg-warning-50 dark:bg-warning-900/20"
+                                              : isSuccess
+                                                ? "bg-content1"
+                                                : "bg-danger-50 dark:bg-danger-900/30"
+                                          }`}
+                                        >
+                                          <td className="px-3 py-2">
+                                            <div className="flex items-center gap-2">
+                                              {isDiagnosing ? (
+                                                <Spinner size="sm" />
+                                              ) : (
+                                                <span
+                                                  className={`w-5 h-5 rounded-full flex items-center justify-center text-xs ${
+                                                    isSuccess
+                                                      ? "bg-success text-white"
+                                                      : "bg-danger text-white"
+                                                  }`}
+                                                >
+                                                  {isSuccess ? "✓" : "✗"}
+                                                </span>
+                                              )}
+                                              <div className="flex-1 min-w-0">
+                                                <div className="font-medium text-foreground truncate">
+                                                  {result.description}
+                                                </div>
+                                                <div className="text-xs text-default-500 truncate">
+                                                  {result.targetIp}:
+                                                  {result.targetPort}
+                                                </div>
                                               </div>
                                             </div>
-                                          </div>
-                                        </td>
-                                        <td className="px-3 py-2 text-center">
-                                          <Chip
-                                            color={
-                                              isDiagnosing
-                                                ? "warning"
-                                                : isSuccess
-                                                  ? "success"
-                                                  : "danger"
-                                            }
-                                            size="sm"
-                                            variant="flat"
-                                          >
-                                            {isDiagnosing
-                                              ? "诊断中"
-                                              : isSuccess
-                                                ? "成功"
-                                                : "失败"}
-                                          </Chip>
-                                        </td>
-                                        <td className="px-3 py-2 text-center">
-                                          {isSuccess ? (
-                                            <span className="font-semibold text-primary">
-                                              {result.averageTime?.toFixed(0)}
-                                            </span>
-                                          ) : (
-                                            <span className="text-default-400">
-                                              -
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="px-3 py-2 text-center">
-                                          {isSuccess ? (
-                                            <span
-                                              className={`font-semibold ${
-                                                (result.packetLoss || 0) > 0
-                                                  ? "text-warning"
-                                                  : "text-success"
-                                              }`}
-                                            >
-                                              {result.packetLoss?.toFixed(1)}%
-                                            </span>
-                                          ) : (
-                                            <span className="text-default-400">
-                                              -
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="px-3 py-2 text-center">
-                                          {isSuccess && quality ? (
+                                          </td>
+                                          <td className="px-3 py-2 text-center">
                                             <Chip
-                                              className="text-xs whitespace-nowrap"
-                                              color={quality.color as any}
+                                              color={
+                                                isDiagnosing
+                                                  ? "warning"
+                                                  : isSuccess
+                                                    ? "success"
+                                                    : "danger"
+                                              }
                                               size="sm"
                                               variant="flat"
                                             >
-                                              {quality.text}
+                                              {isDiagnosing
+                                                ? "诊断中"
+                                                : isSuccess
+                                                  ? "成功"
+                                                  : "失败"}
                                             </Chip>
-                                          ) : (
-                                            <span className="text-default-400">
-                                              -
-                                            </span>
-                                          )}
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          );
-                        };
-
-                        return (
-                          <>
-                            {/* 入口测试 */}
-                            {renderTableSection(
-                              "🚪 入口测试",
-                              groupedResults.entry,
-                            )}
-
-                            {/* 链路测试（按跳数排序） */}
-                            {Object.keys(groupedResults.chains)
-                              .map(Number)
-                              .sort((a, b) => a - b)
-                              .map((hop) =>
-                                renderTableSection(
-                                  `🔗 转发链 - 第${hop}跳`,
-                                  groupedResults.chains[hop],
-                                ),
-                              )}
-
-                            {/* 出口测试 */}
-                            {renderTableSection(
-                              "🚀 出口测试",
-                              groupedResults.exit,
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
-
-                    {/* 移动端卡片展示 */}
-                    <div className="md:hidden space-y-3">
-                      {(() => {
-                        // 使用后端返回的 chainType 和 inx 字段进行分组
-                        const groupedResults = {
-                          entry: diagnosisResult.results.filter(
-                            (r) => r.fromChainType === 1,
-                          ),
-                          chains: {} as Record<
-                            number,
-                            typeof diagnosisResult.results
-                          >,
-                          exit: diagnosisResult.results.filter(
-                            (r) => r.fromChainType === 3,
-                          ),
-                        };
-
-                        // 按 inx 分组链路测试
-                        diagnosisResult.results.forEach((r) => {
-                          if (r.fromChainType === 2 && r.fromInx != null) {
-                            if (!groupedResults.chains[r.fromInx]) {
-                              groupedResults.chains[r.fromInx] = [];
-                            }
-                            groupedResults.chains[r.fromInx].push(r);
-                          }
-                        });
-
-                        const renderCardSection = (
-                          title: string,
-                          results: typeof diagnosisResult.results,
-                        ) => {
-                          if (results.length === 0) return null;
-
-                          return (
-                            <div key={title} className="space-y-2">
-                              <div className="px-2 py-1.5 bg-primary/10 dark:bg-primary/20 rounded-lg border border-primary/30">
-                                <h3 className="text-sm font-semibold text-primary">
-                                  {title}
-                                </h3>
-                              </div>
-                              {results.map((result, index) => {
-                                const isDiagnosing = Boolean(result.diagnosing);
-                                const isSuccess = result.success === true;
-                                const quality =
-                                  getForwardDiagnosisQualityDisplay(
-                                    result.averageTime,
-                                    result.packetLoss,
-                                  );
-
-                                return (
-                                  <div
-                                    key={index}
-                                    className={`border rounded-lg p-3 ${
-                                      isDiagnosing
-                                        ? "border-warning-200 dark:border-warning-300/30 bg-warning-50 dark:bg-warning-900/20"
-                                        : isSuccess
-                                          ? "border-divider bg-content1"
-                                          : "border-danger-200 dark:border-danger-300/30 bg-danger-50 dark:bg-danger-900/30"
-                                    }`}
-                                  >
-                                    <div className="flex items-start gap-2 mb-2">
-                                      {isDiagnosing ? (
-                                        <Spinner size="sm" />
-                                      ) : (
-                                        <span
-                                          className={`w-6 h-6 rounded-full flex items-center justify-center text-xs flex-shrink-0 ${
-                                            isSuccess
-                                              ? "bg-success text-white"
-                                              : "bg-danger text-white"
-                                          }`}
-                                        >
-                                          {isSuccess ? "✓" : "✗"}
-                                        </span>
-                                      )}
-                                      <div className="flex-1 min-w-0">
-                                        <div className="font-semibold text-sm text-foreground break-words">
-                                          {result.description}
-                                        </div>
-                                        <div className="text-xs text-default-500 mt-0.5 break-all">
-                                          {result.targetIp}:{result.targetPort}
-                                        </div>
-                                      </div>
-                                      <Chip
-                                        className="flex-shrink-0"
-                                        color={
-                                          isDiagnosing
-                                            ? "warning"
-                                            : isSuccess
-                                              ? "success"
-                                              : "danger"
-                                        }
-                                        size="sm"
-                                        variant="flat"
-                                      >
-                                        {isDiagnosing
-                                          ? "诊断中"
-                                          : isSuccess
-                                            ? "成功"
-                                            : "失败"}
-                                      </Chip>
-                                    </div>
-
-                                    {isSuccess ? (
-                                      <div className="grid grid-cols-3 gap-2 mt-2 pt-2 border-t border-divider">
-                                        <div className="text-center">
-                                          <div className="text-lg font-bold text-primary">
-                                            {result.averageTime?.toFixed(0)}
-                                          </div>
-                                          <div className="text-xs text-default-500">
-                                            延迟(ms)
-                                          </div>
-                                        </div>
-                                        <div className="text-center">
-                                          <div
-                                            className={`text-lg font-bold ${
-                                              (result.packetLoss || 0) > 0
-                                                ? "text-warning"
-                                                : "text-success"
-                                            }`}
-                                          >
-                                            {result.packetLoss?.toFixed(1)}%
-                                          </div>
-                                          <div className="text-xs text-default-500">
-                                            丢包率
-                                          </div>
-                                        </div>
-                                        <div className="text-center">
-                                          {quality && (
-                                            <>
+                                          </td>
+                                          <td className="px-3 py-2 text-center">
+                                            {isSuccess ? (
+                                              <span className="font-semibold text-primary">
+                                                {result.averageTime?.toFixed(0)}
+                                              </span>
+                                            ) : (
+                                              <span className="text-default-400">
+                                                -
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="px-3 py-2 text-center">
+                                            {isSuccess ? (
+                                              <span
+                                                className={`font-semibold ${
+                                                  (result.packetLoss || 0) > 0
+                                                    ? "text-warning"
+                                                    : "text-success"
+                                                }`}
+                                              >
+                                                {result.packetLoss?.toFixed(1)}%
+                                              </span>
+                                            ) : (
+                                              <span className="text-default-400">
+                                                -
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="px-3 py-2 text-center">
+                                            {isSuccess && quality ? (
                                               <Chip
                                                 className="text-xs whitespace-nowrap"
                                                 color={quality.color as any}
@@ -6244,112 +6354,298 @@ export default function ForwardPage() {
                                               >
                                                 {quality.text}
                                               </Chip>
-                                              <div className="text-xs text-default-500 mt-0.5">
-                                                质量
-                                              </div>
-                                            </>
-                                          )}
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className="mt-2 pt-2 border-t border-divider">
-                                        <div
-                                          className={`text-xs ${
-                                            isDiagnosing
-                                              ? "text-warning"
-                                              : "text-danger"
-                                          }`}
-                                        >
-                                          {isDiagnosing
-                                            ? result.message || "诊断中..."
-                                            : result.message || "连接失败"}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          );
-                        };
+                                            ) : (
+                                              <span className="text-default-400">
+                                                -
+                                              </span>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            );
+                          };
 
-                        return (
-                          <>
-                            {/* 入口测试 */}
-                            {renderCardSection(
-                              "🚪 入口测试",
-                              groupedResults.entry,
-                            )}
-
-                            {/* 链路测试（按跳数排序） */}
-                            {Object.keys(groupedResults.chains)
-                              .map(Number)
-                              .sort((a, b) => a - b)
-                              .map((hop) =>
-                                renderCardSection(
-                                  `🔗 转发链 - 第${hop}跳`,
-                                  groupedResults.chains[hop],
-                                ),
+                          return (
+                            <>
+                              {/* 入口测试 */}
+                              {renderTableSection(
+                                "🚪 入口测试",
+                                groupedResults.entry,
                               )}
 
-                            {/* 出口测试 */}
-                            {renderCardSection(
-                              "🚀 出口测试",
-                              groupedResults.exit,
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
+                              {/* 链路测试（按跳数排序） */}
+                              {Object.keys(groupedResults.chains)
+                                .map(Number)
+                                .sort((a, b) => a - b)
+                                .map((hop) =>
+                                  renderTableSection(
+                                    `🔗 转发链 - 第${hop}跳`,
+                                    groupedResults.chains[hop],
+                                  ),
+                                )}
 
-                    {/* 失败详情（仅桌面端显示，移动端已在卡片中显示） */}
-                    {diagnosisResult.results.some(
-                      (r) => r.success === false && !r.diagnosing,
-                    ) && (
-                      <div className="space-y-2 hidden md:block">
-                        <h4 className="text-sm font-semibold text-danger">
-                          失败详情
-                        </h4>
-                        <div className="space-y-2">
-                          {diagnosisResult.results
-                            .filter((r) => r.success === false && !r.diagnosing)
-                            .map((result, index) => (
-                              <Alert
-                                key={index}
-                                className="text-xs"
-                                color="danger"
-                                description={result.message || "连接失败"}
-                                title={result.description}
-                                variant="flat"
-                              />
-                            ))}
-                        </div>
+                              {/* 出口测试 */}
+                              {renderTableSection(
+                                "🚀 出口测试",
+                                groupedResults.exit,
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="text-center py-16">
-                    <div className="w-16 h-16 bg-default-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                      <svg
-                        aria-hidden="true"
-                        className="w-8 h-8 text-default-400"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={1.5}
-                        />
-                      </svg>
+
+                      {/* 移动端卡片展示 */}
+                      <div className="md:hidden space-y-3">
+                        {(() => {
+                          // 使用后端返回的 chainType 和 inx 字段进行分组
+                          const groupedResults = {
+                            entry: diagnosisResult.results.filter(
+                              (r) => r.fromChainType === 1,
+                            ),
+                            chains: {} as Record<
+                              number,
+                              typeof diagnosisResult.results
+                            >,
+                            exit: diagnosisResult.results.filter(
+                              (r) => r.fromChainType === 3,
+                            ),
+                          };
+
+                          // 按 inx 分组链路测试
+                          diagnosisResult.results.forEach((r) => {
+                            if (r.fromChainType === 2 && r.fromInx != null) {
+                              if (!groupedResults.chains[r.fromInx]) {
+                                groupedResults.chains[r.fromInx] = [];
+                              }
+                              groupedResults.chains[r.fromInx].push(r);
+                            }
+                          });
+
+                          const renderCardSection = (
+                            title: string,
+                            results: typeof diagnosisResult.results,
+                          ) => {
+                            if (results.length === 0) return null;
+
+                            return (
+                              <div key={title} className="space-y-2">
+                                <div className="px-2 py-1.5 bg-primary/10 dark:bg-primary/20 rounded-lg border border-primary/30">
+                                  <h3 className="text-sm font-semibold text-primary">
+                                    {title}
+                                  </h3>
+                                </div>
+                                {results.map((result, index) => {
+                                  const isDiagnosing = Boolean(
+                                    result.diagnosing,
+                                  );
+                                  const isSuccess = result.success === true;
+                                  const quality =
+                                    getForwardDiagnosisQualityDisplay(
+                                      result.averageTime,
+                                      result.packetLoss,
+                                    );
+
+                                  return (
+                                    <div
+                                      key={index}
+                                      className={`border rounded-lg p-3 ${
+                                        isDiagnosing
+                                          ? "border-warning-200 dark:border-warning-300/30 bg-warning-50 dark:bg-warning-900/20"
+                                          : isSuccess
+                                            ? "border-divider bg-content1"
+                                            : "border-danger-200 dark:border-danger-300/30 bg-danger-50 dark:bg-danger-900/30"
+                                      }`}
+                                    >
+                                      <div className="flex items-start gap-2 mb-2">
+                                        {isDiagnosing ? (
+                                          <Spinner size="sm" />
+                                        ) : (
+                                          <span
+                                            className={`w-6 h-6 rounded-full flex items-center justify-center text-xs flex-shrink-0 ${
+                                              isSuccess
+                                                ? "bg-success text-white"
+                                                : "bg-danger text-white"
+                                            }`}
+                                          >
+                                            {isSuccess ? "✓" : "✗"}
+                                          </span>
+                                        )}
+                                        <div className="flex-1 min-w-0">
+                                          <div className="font-semibold text-sm text-foreground break-words">
+                                            {result.description}
+                                          </div>
+                                          <div className="text-xs text-default-500 mt-0.5 break-all">
+                                            {result.targetIp}:
+                                            {result.targetPort}
+                                          </div>
+                                        </div>
+                                        <Chip
+                                          className="flex-shrink-0"
+                                          color={
+                                            isDiagnosing
+                                              ? "warning"
+                                              : isSuccess
+                                                ? "success"
+                                                : "danger"
+                                          }
+                                          size="sm"
+                                          variant="flat"
+                                        >
+                                          {isDiagnosing
+                                            ? "诊断中"
+                                            : isSuccess
+                                              ? "成功"
+                                              : "失败"}
+                                        </Chip>
+                                      </div>
+
+                                      {isSuccess ? (
+                                        <div className="grid grid-cols-3 gap-2 mt-2 pt-2 border-t border-divider">
+                                          <div className="text-center">
+                                            <div className="text-lg font-bold text-primary">
+                                              {result.averageTime?.toFixed(0)}
+                                            </div>
+                                            <div className="text-xs text-default-500">
+                                              延迟(ms)
+                                            </div>
+                                          </div>
+                                          <div className="text-center">
+                                            <div
+                                              className={`text-lg font-bold ${
+                                                (result.packetLoss || 0) > 0
+                                                  ? "text-warning"
+                                                  : "text-success"
+                                              }`}
+                                            >
+                                              {result.packetLoss?.toFixed(1)}%
+                                            </div>
+                                            <div className="text-xs text-default-500">
+                                              丢包率
+                                            </div>
+                                          </div>
+                                          <div className="text-center">
+                                            {quality && (
+                                              <>
+                                                <Chip
+                                                  className="text-xs whitespace-nowrap"
+                                                  color={quality.color as any}
+                                                  size="sm"
+                                                  variant="flat"
+                                                >
+                                                  {quality.text}
+                                                </Chip>
+                                                <div className="text-xs text-default-500 mt-0.5">
+                                                  质量
+                                                </div>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="mt-2 pt-2 border-t border-divider">
+                                          <div
+                                            className={`text-xs ${
+                                              isDiagnosing
+                                                ? "text-warning"
+                                                : "text-danger"
+                                            }`}
+                                          >
+                                            {isDiagnosing
+                                              ? result.message || "诊断中..."
+                                              : result.message || "连接失败"}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          };
+
+                          return (
+                            <>
+                              {/* 入口测试 */}
+                              {renderCardSection(
+                                "🚪 入口测试",
+                                groupedResults.entry,
+                              )}
+
+                              {/* 链路测试（按跳数排序） */}
+                              {Object.keys(groupedResults.chains)
+                                .map(Number)
+                                .sort((a, b) => a - b)
+                                .map((hop) =>
+                                  renderCardSection(
+                                    `🔗 转发链 - 第${hop}跳`,
+                                    groupedResults.chains[hop],
+                                  ),
+                                )}
+
+                              {/* 出口测试 */}
+                              {renderCardSection(
+                                "🚀 出口测试",
+                                groupedResults.exit,
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+
+                      {/* 失败详情（仅桌面端显示，移动端已在卡片中显示） */}
+                      {diagnosisResult.results.some(
+                        (r) => r.success === false && !r.diagnosing,
+                      ) && (
+                        <div className="space-y-2 hidden md:block">
+                          <h4 className="text-sm font-semibold text-danger">
+                            失败详情
+                          </h4>
+                          <div className="space-y-2">
+                            {diagnosisResult.results
+                              .filter(
+                                (r) => r.success === false && !r.diagnosing,
+                              )
+                              .map((result, index) => (
+                                <Alert
+                                  key={index}
+                                  className="text-xs"
+                                  color="danger"
+                                  description={result.message || "连接失败"}
+                                  title={result.description}
+                                  variant="flat"
+                                />
+                              ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <h3 className="text-lg font-semibold text-foreground">
-                      暂无诊断数据
-                    </h3>
-                  </div>
-                ))}
+                  ) : (
+                    <div className="text-center py-16">
+                      <div className="w-16 h-16 bg-default-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                        <svg
+                          aria-hidden="true"
+                          className="w-8 h-8 text-default-400"
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth={1.5}
+                          />
+                        </svg>
+                      </div>
+                      <h3 className="text-lg font-semibold text-foreground">
+                        暂无诊断数据
+                      </h3>
+                    </div>
+                  ))}
               </ModalBody>
               <ModalFooter className="border-t border-divider">
                 <Button variant="light" onPress={onClose}>

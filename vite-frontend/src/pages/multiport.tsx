@@ -4,14 +4,10 @@ import {
   CirclePause,
   CirclePlay,
   Activity,
-  ChevronDown,
   Pencil,
-  Plus,
-  RefreshCw,
   Route as RouteIcon,
   RotateCcw,
   RotateCw,
-  Settings2,
   Trash2,
 } from "lucide-react";
 
@@ -46,8 +42,13 @@ import {
   type DiagnosisDisplayItem,
 } from "@/components/diagnosis-result-view";
 import { PageLoadingState } from "@/components/page-state";
+import {
+  ForwardBusinessCardLayout,
+  ForwardBusinessList,
+  ForwardGroupContainer,
+  ForwardPageToolbar,
+} from "@/components/forward-group-layout";
 import { Button } from "@/shadcn-bridge/heroui/button";
-import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import {
@@ -564,48 +565,20 @@ export default function MultiportPage() {
 
   return (
     <AnimatedPage className="px-3 py-6 space-y-5 lg:px-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl font-semibold">
-            <RouteIcon className="w-5 h-5" />
-            多端口转发
-          </h1>
-          <p className="mt-1 text-sm text-default-500">
-            前置入口到 IX 路径与独立落地业务
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            isIconOnly
-            title="刷新"
-            variant="flat"
-            onPress={() => void loadAll()}
-          >
-            <RefreshCw className="w-4 h-4" />
-          </Button>
-          <Button
-            color="primary"
-            startContent={<Plus className="w-4 h-4" />}
-            onPress={openGlobalNewRoute}
-          >
-            新增业务
-          </Button>
-          <Button
-            color="primary"
-            startContent={<Plus className="w-4 h-4" />}
-            onPress={openNewPath}
-          >
-            新增路径
-          </Button>
-        </div>
-      </div>
+      <ForwardPageToolbar
+        busy={loading}
+        description="前置入口到 IX 路径与独立落地业务"
+        icon={<RouteIcon className="h-5 w-5" />}
+        title="多端口转发"
+        onAddBusiness={openGlobalNewRoute}
+        onAddPath={openNewPath}
+        onRefresh={() => void loadAll()}
+      />
 
       {paths.length === 0 ? (
-        <Card>
-          <CardBody className="py-14 text-center text-default-500">
-            暂无前置入口到 IX 路径
-          </CardBody>
-        </Card>
+        <div className="py-14 text-center text-default-500">
+          暂无前置入口到 IX 路径
+        </div>
       ) : (
         <div className="space-y-4">
           {paths.map((path) => {
@@ -615,240 +588,198 @@ export default function MultiportPage() {
             const collapsed = isPathCollapsed(collapsedPaths, path.id);
 
             return (
-              <Card key={path.id}>
-                <CardHeader className="flex flex-col items-stretch gap-3 md:flex-row md:items-center md:justify-between">
-                  <div className="flex min-w-0 items-start gap-2">
-                    <Button
-                      isIconOnly
-                      aria-label={
-                        collapsed
-                          ? `展开路径 ${path.name}`
-                          : `折叠路径 ${path.name}`
-                      }
-                      className="h-8 w-8 min-w-8"
-                      size="sm"
-                      title={collapsed ? "展开路径" : "折叠路径"}
-                      variant="light"
-                      onPress={() =>
-                        setCollapsedPaths((state) =>
-                          togglePathCollapsed(state, path.id),
-                        )
-                      }
-                    >
-                      <ChevronDown
-                        className={`h-4 w-4 transition-transform ${collapsed ? "-rotate-90" : "rotate-0"}`}
-                      />
-                    </Button>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="font-semibold break-words">
-                          {path.name}
-                        </h2>
-                        <Chip
-                          color={path.status === 1 ? "success" : "default"}
-                          size="sm"
-                          variant="flat"
-                        >
-                          {path.status === 1 ? "启用" : "停用"}
-                        </Chip>
-                        <Chip size="sm" variant="bordered">
-                          {pathRoutes.length} 条业务
-                        </Chip>
-                      </div>
-                      <p className="mt-1 text-sm text-default-500 break-words">
-                        {entryNode?.name || `Node #${path.entryNodeId}`} →{" "}
-                        {ixNode?.name || `Node #${path.ixNodeId}`}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      isIconOnly
-                      title="编辑路径"
-                      variant="flat"
-                      onPress={() => openEditPath(path)}
-                    >
-                      <Settings2 className="w-4 h-4" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      color="danger"
-                      title="删除路径"
-                      variant="flat"
-                      onPress={() => setDeletePath(path)}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </Button>
-                    <Button
-                      color="primary"
-                      isDisabled={path.status !== 1}
-                      startContent={<Plus className="w-4 h-4" />}
-                      onPress={() => openScopedNewRoute(path)}
-                    >
-                      新增业务
-                    </Button>
-                  </div>
-                </CardHeader>
-                {!collapsed && (
-                  <CardBody className="pt-0">
-                    {pathRoutes.length === 0 ? (
-                      <div className="border-t border-divider py-8 text-center text-sm text-default-500">
-                        当前路径还没有业务
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-divider border-t border-divider">
-                        {pathRoutes.map((route) => {
-                          const businessStatus = getBusinessStatusDisplay(route.desiredState);
-                          const runtimeStatus = getRuntimeStatusDisplay(route.observedState);
-                          return (
-                          <div
+              <ForwardGroupContainer
+                key={path.id}
+                collapsed={collapsed}
+                count={pathRoutes.length}
+                description={`${entryNode?.name || `Node #${path.entryNodeId}`} → ${ixNode?.name || `Node #${path.ixNodeId}`}`}
+                name={path.name}
+                statusColor={path.status === 1 ? "success" : "default"}
+                statusText={path.status === 1 ? "已启用" : "已停用"}
+                onAddBusiness={() => openScopedNewRoute(path)}
+                onDelete={() => setDeletePath(path)}
+                onEdit={() => openEditPath(path)}
+                onToggle={() =>
+                  setCollapsedPaths((state) =>
+                    togglePathCollapsed(state, path.id),
+                  )
+                }
+              >
+                <ForwardBusinessList emptyText="当前路径还没有业务">
+                  {pathRoutes.length > 0
+                    ? pathRoutes.map((route) => {
+                        const businessStatus = getBusinessStatusDisplay(
+                          route.desiredState,
+                        );
+                        const runtimeStatus = getRuntimeStatusDisplay(
+                          route.observedState,
+                        );
+                        return (
+                          <ForwardBusinessCardLayout
                             key={route.id}
-                            className="grid gap-3 py-4 md:grid-cols-[minmax(150px,1.2fr)_minmax(180px,1.4fr)_minmax(170px,1fr)_auto] md:items-center"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium break-words">
-                                {route.name}
-                              </div>
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                <Chip size="sm" variant="flat">
-                                  {protocolLabel[route.protocolMode]}
-                                </Chip>
-                                <Chip color={businessStatus.color} size="sm" variant="flat">
-                                  业务状态：{businessStatus.text}
-                                </Chip>
-                                <Chip color={runtimeStatus.color} size="sm" variant="flat">
-                                  运行状态：{runtimeStatus.text}
-                                </Chip>
-                              </div>
-                            </div>
-                            <div className="text-sm break-all">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="inline-flex min-w-0 items-center">
-                                  IP：
-                                  <CopyableEntryValue
-                                    label="入口 IP"
-                                    value={getNodePublicEntryAddress(entryNode)}
-                                  />
-                                </span>
-                                <span className="inline-flex items-center">
-                                  端口：
-                                  <CopyableEntryValue
-                                    label="入口端口"
-                                    value={route.entryPort || null}
-                                  />
-                                </span>
-                              </div>
-                              <div className="text-default-500">
-                                IX :{route.ixPublicPort} → {route.landingHost}:
-                                {route.landingPort}
-                              </div>
-                            </div>
-                            <div className="text-sm">
-                              <div>累计流量</div>
-                              <div className="text-default-500">
-                                {formatTraffic(route.inFlow + route.outFlow)}
-                              </div>
-                              <Button
-                                className="mt-1 h-7 min-w-0 px-2 text-xs"
-                                isDisabled={route.inFlow + route.outFlow <= 0}
-                                isLoading={
-                                  busyRouteId === route.id &&
-                                  resetRoute?.id === route.id
-                                }
-                                size="sm"
-                                startContent={
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                }
-                                variant="light"
-                                onPress={() => setResetRoute(route)}
-                              >
-                                重置流量
-                              </Button>
-                              {route.lastError && (
-                                <div className="mt-1 text-danger break-words">
-                                  {route.lastError}
+                            identity={
+                              <div className="min-w-0">
+                                <div className="font-medium break-words">
+                                  {route.name}
                                 </div>
-                              )}
-                              <div className="mt-2">
-                                <BusinessHealthSummary compact health={healthByID.get(route.id)} />
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  <Chip size="sm" variant="flat">
+                                    {protocolLabel[route.protocolMode]}
+                                  </Chip>
+                                  <Chip
+                                    color={businessStatus.color}
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    业务状态：{businessStatus.text}
+                                  </Chip>
+                                  <Chip
+                                    color={runtimeStatus.color}
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    运行状态：{runtimeStatus.text}
+                                  </Chip>
+                                </div>
                               </div>
-                            </div>
-                            <div className="flex gap-2 md:justify-end">
-                              <Button
-                                isIconOnly
-                                isDisabled={route.observedState !== "active"}
-                                title="编辑业务"
-                                variant="flat"
-                                onPress={() => openEditRoute(route)}
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </Button>
-                              <Button
-                                isIconOnly
-                                isDisabled={route.observedState !== "active"}
-                                isLoading={busyRouteId === route.id}
-                                title="链路探测"
-                                variant="flat"
-                                onPress={() => openDiagnosis(route)}
-                              >
-                                <Activity className="w-4 h-4" />
-                              </Button>
-                              {route.desiredState === "paused" ? (
+                            }
+                            route={
+                              <div className="text-sm break-all">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <span className="inline-flex min-w-0 items-center">
+                                    IP：
+                                    <CopyableEntryValue
+                                      label="入口 IP"
+                                      value={getNodePublicEntryAddress(
+                                        entryNode,
+                                      )}
+                                    />
+                                  </span>
+                                  <span className="inline-flex items-center">
+                                    端口：
+                                    <CopyableEntryValue
+                                      label="入口端口"
+                                      value={route.entryPort || null}
+                                    />
+                                  </span>
+                                </div>
+                                <div className="text-default-500">
+                                  IX :{route.ixPublicPort} → {route.landingHost}
+                                  :{route.landingPort}
+                                </div>
+                              </div>
+                            }
+                            traffic={
+                              <div className="text-sm">
+                                <div>累计流量</div>
+                                <div className="text-default-500">
+                                  {formatTraffic(route.inFlow + route.outFlow)}
+                                </div>
+                                <Button
+                                  className="mt-1 h-7 min-w-0 px-2 text-xs"
+                                  isDisabled={route.inFlow + route.outFlow <= 0}
+                                  isLoading={
+                                    busyRouteId === route.id &&
+                                    resetRoute?.id === route.id
+                                  }
+                                  size="sm"
+                                  startContent={
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  }
+                                  variant="light"
+                                  onPress={() => setResetRoute(route)}
+                                >
+                                  重置流量
+                                </Button>
+                                {route.lastError && (
+                                  <div className="mt-1 text-danger break-words">
+                                    {route.lastError}
+                                  </div>
+                                )}
+                                <div className="mt-2">
+                                  <BusinessHealthSummary
+                                    compact
+                                    health={healthByID.get(route.id)}
+                                  />
+                                </div>
+                              </div>
+                            }
+                            actions={
+                              <>
                                 <Button
                                   isIconOnly
-                                  color="success"
-                                  isLoading={busyRouteId === route.id}
-                                  title="恢复"
+                                  isDisabled={route.observedState !== "active"}
+                                  title="编辑业务"
                                   variant="flat"
-                                  onPress={() =>
-                                    void mutateRoute(route, "resume")
-                                  }
+                                  onPress={() => openEditRoute(route)}
                                 >
-                                  <CirclePlay className="w-4 h-4" />
+                                  <Pencil className="w-4 h-4" />
                                 </Button>
-                              ) : (
                                 <Button
                                   isIconOnly
-                                  color="warning"
+                                  isDisabled={route.observedState !== "active"}
                                   isLoading={busyRouteId === route.id}
-                                  title="暂停"
+                                  title="链路探测"
+                                  variant="flat"
+                                  onPress={() => openDiagnosis(route)}
+                                >
+                                  <Activity className="w-4 h-4" />
+                                </Button>
+                                {route.desiredState === "paused" ? (
+                                  <Button
+                                    isIconOnly
+                                    color="success"
+                                    isLoading={busyRouteId === route.id}
+                                    title="恢复"
+                                    variant="flat"
+                                    onPress={() =>
+                                      void mutateRoute(route, "resume")
+                                    }
+                                  >
+                                    <CirclePlay className="w-4 h-4" />
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    isIconOnly
+                                    color="warning"
+                                    isLoading={busyRouteId === route.id}
+                                    title="暂停"
+                                    variant="flat"
+                                    onPress={() =>
+                                      void mutateRoute(route, "pause")
+                                    }
+                                  >
+                                    <CirclePause className="w-4 h-4" />
+                                  </Button>
+                                )}
+                                <Button
+                                  isIconOnly
+                                  isLoading={busyRouteId === route.id}
+                                  title="重新收敛"
                                   variant="flat"
                                   onPress={() =>
-                                    void mutateRoute(route, "pause")
+                                    void mutateRoute(route, "reconcile")
                                   }
                                 >
-                                  <CirclePause className="w-4 h-4" />
+                                  <RotateCw className="w-4 h-4" />
                                 </Button>
-                              )}
-                              <Button
-                                isIconOnly
-                                isLoading={busyRouteId === route.id}
-                                title="重新收敛"
-                                variant="flat"
-                                onPress={() =>
-                                  void mutateRoute(route, "reconcile")
-                                }
-                              >
-                                <RotateCw className="w-4 h-4" />
-                              </Button>
-                              <Button
-                                isIconOnly
-                                color="danger"
-                                title="删除"
-                                variant="flat"
-                                onPress={() => setDeleteRoute(route)}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </Button>
-                            </div>
-                          </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </CardBody>
-                )}
-              </Card>
+                                <Button
+                                  isIconOnly
+                                  color="danger"
+                                  title="删除"
+                                  variant="flat"
+                                  onPress={() => setDeleteRoute(route)}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </Button>
+                              </>
+                            }
+                          />
+                        );
+                      })
+                    : undefined}
+                </ForwardBusinessList>
+              </ForwardGroupContainer>
             );
           })}
         </div>

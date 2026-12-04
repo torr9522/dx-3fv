@@ -305,6 +305,7 @@ func autoMigrateAll(db *gorm.DB) error {
 		&model.UserQuota{},
 		&model.Forward{},
 		&model.ForwardPort{},
+		&model.ForwardPageGroup{},
 		&model.Node{},
 		&model.NodeLiveness{},
 		&model.NodeSSHConfig{},
@@ -3149,7 +3150,7 @@ func (r *Repository) GetUserTunnelByID(id int64) (*model.UserTunnel, error) {
 
 // ─── Migration ───────────────────────────────────────────────────────
 
-const currentSchemaVersion = 13
+const currentSchemaVersion = 14
 
 var ensurePostgresIDDefaultsFn = ensurePostgresIDDefaults
 var migrateViteConfigValueColumnTypeFn = migrateViteConfigValueColumnType
@@ -3231,6 +3232,12 @@ func migrateSchema(db *gorm.DB) error {
 		}
 	}
 
+	if ver < 14 {
+		if err := backfillForwardPageGroups(db, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+	}
+
 	// Version 7 introduces the independent IX port-resource namespace. The
 	// tables and portable indexes are created by autoMigrateAll before this
 	// marker advances, for both SQLite and PostgreSQL.
@@ -3239,6 +3246,8 @@ func migrateSchema(db *gorm.DB) error {
 	// Version 11 adds durable, recoverable multiport edit journals.
 	// Version 13 adds automatic business-health snapshots and generation-safe
 	// Agent liveness timelines. autoMigrateAll creates both portable tables.
+	// Version 14 adds stable presentation groups for direct and tunnel-backed
+	// Forward pages. Runtime placement remains in ForwardPort and Tunnel.
 
 	setSchemaVersion(db, currentSchemaVersion)
 	return nil

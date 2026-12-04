@@ -2,6 +2,8 @@ import type {
   BatchOperationResult,
   ForwardDiagnosisApiData,
   ForwardApiItem,
+  ForwardPageGroupApiItem,
+  ForwardPageGroupKind,
   GroupPermissionApiItem,
   NodeReleaseApiItem,
   NodeApiItem,
@@ -259,6 +261,19 @@ export const resumeForwardService = (forwardId: number) =>
 export const resetForwardFlow = (forwardId: number) =>
   Network.post("/forward/reset-flow", { id: forwardId });
 export const resetAllTraffic = () => Network.post("/traffic/reset-all", {});
+
+export const getForwardPageGroups = (kind: ForwardPageGroupKind) =>
+  Network.post<ForwardPageGroupApiItem[]>("/forward-page-group/list", { kind });
+export const createForwardPageGroup = (data: {
+  kind: ForwardPageGroupKind;
+  name: string;
+  entryNodeId?: number;
+  tunnelId?: number;
+}) => Network.post<ForwardPageGroupApiItem>("/forward-page-group/create", data);
+export const updateForwardPageGroup = (id: number, name: string) =>
+  Network.post("/forward-page-group/update", { id, name });
+export const deleteForwardPageGroup = (id: number) =>
+  Network.post("/forward-page-group/delete", { id });
 
 // 转发诊断操作
 export const diagnoseForward = (forwardId: number) =>

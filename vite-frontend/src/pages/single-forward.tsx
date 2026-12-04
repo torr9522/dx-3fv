@@ -1,13 +1,17 @@
-import type { ForwardApiItem, NodeApiItem } from "@/api/types";
+import type {
+  ForwardApiItem,
+  ForwardPageGroupApiItem,
+  NodeApiItem,
+} from "@/api/types";
 import type { ForwardDiagnosisResult } from "@/pages/forward/diagnosis";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
   Activity,
+  FolderTree,
   Pencil,
   Play,
-  Plus,
   RotateCcw,
   Square,
   Trash2,
@@ -15,14 +19,18 @@ import {
 
 import {
   createForward,
+  createForwardPageGroup,
   deleteForward,
+  deleteForwardPageGroup,
   diagnoseForward,
   getForwardList,
+  getForwardPageGroups,
   getNodeList,
   pauseForwardService,
   resetForwardFlow,
   resumeForwardService,
   updateForward,
+  updateForwardPageGroup,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { CopyableEntryValue } from "@/components/copyable-entry-value";
@@ -33,6 +41,12 @@ import {
   type DiagnosisDisplayItem,
 } from "@/components/diagnosis-result-view";
 import { PageLoadingState } from "@/components/page-state";
+import {
+  ForwardBusinessCardLayout,
+  ForwardBusinessList,
+  ForwardGroupContainer,
+  ForwardPageToolbar,
+} from "@/components/forward-group-layout";
 import {
   emptyLandingTarget,
   formatLandingTargets,
@@ -48,7 +62,6 @@ import {
   normalizePublicEntryAddress,
 } from "@/utils/entry-address";
 import { Button } from "@/shadcn-bridge/heroui/button";
-import { Card, CardBody } from "@/shadcn-bridge/heroui/card";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import {
@@ -69,6 +82,7 @@ interface DirectForward extends ForwardApiItem {
 
 interface FormState {
   id?: number;
+  groupId: number | null;
   name: string;
   entryNodeId: number | null;
   inPort: number | null;
@@ -77,6 +91,7 @@ interface FormState {
 }
 
 const emptyForm = (): FormState => ({
+  groupId: null,
   name: "",
   entryNodeId: null,
   inPort: null,
@@ -97,6 +112,7 @@ export default function SingleForwardPage() {
   const { byID: healthByID } = useBusinessHealth("forward");
   const [items, setItems] = useState<DirectForward[]>([]);
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
+  const [groups, setGroups] = useState<ForwardPageGroupApiItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -114,6 +130,19 @@ export default function SingleForwardPage() {
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [resetItem, setResetItem] = useState<DirectForward | null>(null);
   const [resettingFlow, setResettingFlow] = useState(false);
+  const [groupScopeId, setGroupScopeId] = useState<number | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<number, boolean>
+  >({});
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupForm, setGroupForm] = useState({
+    id: 0,
+    name: "",
+    entryNodeId: 0,
+  });
+  const [deleteGroup, setDeleteGroup] =
+    useState<ForwardPageGroupApiItem | null>(null);
 
   const nodeById = useMemo(
     () => new Map(nodes.map((node) => [node.id, node])),
@@ -148,9 +177,10 @@ export default function SingleForwardPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [forwardResult, nodeResult] = await Promise.all([
+      const [forwardResult, nodeResult, groupResult] = await Promise.all([
         getForwardList(),
         getNodeList(),
+        getForwardPageGroups("single"),
       ]);
 
       if (forwardResult.code !== 0) {
@@ -158,6 +188,9 @@ export default function SingleForwardPage() {
       }
       if (nodeResult.code !== 0) {
         throw new Error(nodeResult.msg || "获取节点失败");
+      }
+      if (groupResult.code !== 0) {
+        throw new Error(groupResult.msg || "获取单端口路径失败");
       }
       setItems(
         (forwardResult.data || [])
@@ -169,6 +202,7 @@ export default function SingleForwardPage() {
           (node) => node.forwardMode !== "nftables",
         ),
       );
+      setGroups(groupResult.data || []);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "加载失败");
     } finally {
@@ -180,16 +214,26 @@ export default function SingleForwardPage() {
     void load();
   }, [load]);
 
-  const openCreate = () => {
-    setForm(emptyForm());
+  const openCreate = (group?: ForwardPageGroupApiItem) => {
+    setGroupScopeId(group?.id || null);
+    setForm({
+      ...emptyForm(),
+      groupId: group?.id || null,
+      entryNodeId: group?.entryNodeId || null,
+    });
     setErrors({});
     setLandingErrors([]);
     setModalOpen(true);
   };
 
   const openEdit = (item: DirectForward) => {
+    const group = groups.find(
+      (candidate) => candidate.entryNodeId === item.entryNodeId,
+    );
+    setGroupScopeId(null);
     setForm({
       id: item.id,
+      groupId: group?.id || null,
       name: item.name,
       entryNodeId: item.entryNodeId,
       inPort: item.inPort || null,
@@ -207,6 +251,7 @@ export default function SingleForwardPage() {
     if (form.name.trim().length < 2 || form.name.trim().length > 50) {
       next.name = "规则名称长度应为 2-50 个字符";
     }
+    if (!form.groupId) next.groupId = "请选择业务分组";
     if (!form.entryNodeId) next.entryNodeId = "请选择前置入口";
     if (form.inPort !== null && (form.inPort < 1 || form.inPort > 65535)) {
       next.inPort = "入口端口必须为 1-65535";
@@ -226,6 +271,7 @@ export default function SingleForwardPage() {
     try {
       const payload = {
         ...(form.id ? { id: form.id } : {}),
+        groupId: form.groupId || undefined,
         name: form.name.trim(),
         tunnelId: 0,
         entryNodeId: form.entryNodeId || undefined,
@@ -248,6 +294,82 @@ export default function SingleForwardPage() {
       setSaving(false);
     }
   };
+
+  const selectBusinessGroup = (groupId: number) => {
+    const group = groups.find((candidate) => candidate.id === groupId);
+
+    setForm((current) => ({
+      ...current,
+      groupId: group?.id || null,
+      entryNodeId: group?.entryNodeId || null,
+    }));
+  };
+
+  const openNewGroup = () => {
+    setGroupForm({ id: 0, name: "", entryNodeId: 0 });
+    setGroupModalOpen(true);
+  };
+
+  const openEditGroup = (group: ForwardPageGroupApiItem) => {
+    setGroupForm({
+      id: group.id,
+      name: group.name,
+      entryNodeId: group.entryNodeId,
+    });
+    setGroupModalOpen(true);
+  };
+
+  const submitGroup = async () => {
+    if (!groupForm.name.trim() || (!groupForm.id && !groupForm.entryNodeId)) {
+      toast.error("请填写分组名称并选择前置入口");
+      return;
+    }
+    setGroupSaving(true);
+    const result = groupForm.id
+      ? await updateForwardPageGroup(groupForm.id, groupForm.name.trim())
+      : await createForwardPageGroup({
+          kind: "single",
+          name: groupForm.name.trim(),
+          entryNodeId: groupForm.entryNodeId,
+        });
+
+    setGroupSaving(false);
+    if (result.code !== 0) {
+      toast.error(result.msg || "保存路径失败");
+      return;
+    }
+    toast.success(groupForm.id ? "路径名称已更新" : "路径已创建");
+    setGroupModalOpen(false);
+    await load();
+  };
+
+  const confirmDeleteGroup = async () => {
+    if (!deleteGroup) return;
+    setGroupSaving(true);
+    const result = await deleteForwardPageGroup(deleteGroup.id);
+
+    setGroupSaving(false);
+    if (result.code !== 0) {
+      toast.error(result.msg || "删除路径失败");
+      return;
+    }
+    toast.success("路径已删除");
+    setDeleteGroup(null);
+    await load();
+  };
+
+  const itemsByGroup = useMemo(() => {
+    const result = new Map<number, DirectForward[]>();
+
+    for (const group of groups) result.set(group.id, []);
+    for (const item of items) {
+      const group = groups.find(
+        (candidate) => candidate.entryNodeId === item.entryNodeId,
+      );
+      if (group) result.get(group.id)?.push(item);
+    }
+    return result;
+  }, [groups, items]);
 
   const toggle = async (item: DirectForward) => {
     const result =
@@ -319,142 +441,184 @@ export default function SingleForwardPage() {
 
   return (
     <AnimatedPage>
-      <div className="px-3 py-6 lg:px-6">
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold">单端口转发</h1>
-            <p className="mt-1 text-sm text-default-500">
-              前置入口直接转发到一个落地目标
-            </p>
-          </div>
-          <Button
-            color="primary"
-            size="sm"
-            startContent={<Plus className="h-4 w-4" />}
-            onPress={openCreate}
-          >
-            新增
-          </Button>
-        </div>
+      <div className="space-y-5 px-3 py-6 lg:px-6">
+        <ForwardPageToolbar
+          busy={loading}
+          description="按前置入口节点组织直达落地业务"
+          icon={<FolderTree className="h-5 w-5" />}
+          title="单端口转发"
+          onAddBusiness={() => openCreate()}
+          onAddPath={openNewGroup}
+          onRefresh={() => void load()}
+        />
 
-        {items.length === 0 ? (
+        {groups.length === 0 ? (
           <div className="py-16 text-center text-sm text-default-500">
-            暂无单端口转发
+            暂无前置入口路径，请先新增路径
           </div>
         ) : (
-          <div className="grid gap-3 xl:grid-cols-2">
-            {items.map((item) => {
-              const businessStatus = getBusinessStatusDisplay(item.status);
+          <div className="space-y-4">
+            {groups.map((group) => {
+              const groupItems = itemsByGroup.get(group.id) || [];
+              const collapsed = Boolean(collapsedGroups[group.id]);
+
               return (
-              <Card
-                key={item.id}
-                className="border border-divider bg-content1 shadow-sm"
-              >
-                <CardBody className="gap-3 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{item.name}</div>
-                      <div className="mt-1 text-xs text-default-500">
-                        {nodeById.get(item.entryNodeId)?.name ||
-                          `Node ${item.entryNodeId}`}
-                        <span className="px-2">→</span>
-                        {item.remoteAddr}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-default-500">
-                        <span className="inline-flex min-w-0 items-center">
-                          入口 IP：
-                          <CopyableEntryValue
-                            label="入口 IP"
-                            value={getEntryAddress(item)}
-                          />
-                        </span>
-                        <span className="inline-flex items-center">
-                          入口端口：
-                          <CopyableEntryValue
-                            label="入口端口"
-                            value={item.inPort || null}
-                          />
-                        </span>
-                      </div>
-                    </div>
-                    <Chip
-                      color={businessStatus.color}
-                      size="sm"
-                      variant="flat"
-                    >
-                      业务状态：{businessStatus.text}
-                    </Chip>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
-                    <Chip size="sm" variant="bordered">
-                      {item.protocol.toUpperCase()}
-                    </Chip>
-                    <span>
-                      累计{" "}
-                      {formatTraffic(
-                        Number(item.inFlow || 0) + Number(item.outFlow || 0),
-                      )}
-                    </span>
-                    <Button
-                      className="h-7 min-w-0 px-2 text-xs"
-                      isDisabled={
-                        Number(item.inFlow || 0) + Number(item.outFlow || 0) <=
-                        0
-                      }
-                      size="sm"
-                      startContent={<RotateCcw className="h-3.5 w-3.5" />}
-                      variant="light"
-                      onPress={() => setResetItem(item)}
-                    >
-                      重置流量
-                    </Button>
-                  </div>
-                  <BusinessHealthSummary health={healthByID.get(item.id)} />
-                  <div className="flex justify-end gap-1">
-                    <Button
-                      isIconOnly
-                      aria-label="诊断"
-                      size="sm"
-                      variant="light"
-                      onPress={() => void runDiagnosis(item)}
-                    >
-                      <Activity className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      aria-label="编辑"
-                      size="sm"
-                      variant="light"
-                      onPress={() => openEdit(item)}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      aria-label={item.status === 1 ? "停用" : "启用"}
-                      size="sm"
-                      variant="light"
-                      onPress={() => void toggle(item)}
-                    >
-                      {item.status === 1 ? (
-                        <Square className="h-4 w-4" />
-                      ) : (
-                        <Play className="h-4 w-4" />
-                      )}
-                    </Button>
-                    <Button
-                      isIconOnly
-                      aria-label="删除"
-                      color="danger"
-                      size="sm"
-                      variant="light"
-                      onPress={() => void remove(item)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </CardBody>
-              </Card>
+                <ForwardGroupContainer
+                  key={group.id}
+                  collapsed={collapsed}
+                  count={groupItems.length}
+                  description={`前置入口：${group.entryNodeName || `Node #${group.entryNodeId}`}`}
+                  name={group.name}
+                  statusColor={group.status === 1 ? "success" : "default"}
+                  statusText={group.status === 1 ? "节点在线" : "节点离线"}
+                  onAddBusiness={() => openCreate(group)}
+                  onDelete={() => setDeleteGroup(group)}
+                  onEdit={() => openEditGroup(group)}
+                  onToggle={() =>
+                    setCollapsedGroups((current) => ({
+                      ...current,
+                      [group.id]: !collapsed,
+                    }))
+                  }
+                >
+                  <ForwardBusinessList emptyText="当前路径还没有业务">
+                    {groupItems.length > 0
+                      ? groupItems.map((item) => {
+                          const businessStatus = getBusinessStatusDisplay(
+                            item.status,
+                          );
+
+                          return (
+                            <ForwardBusinessCardLayout
+                              key={item.id}
+                              actions={
+                                <>
+                                  <Button
+                                    isIconOnly
+                                    aria-label="诊断"
+                                    size="sm"
+                                    variant="light"
+                                    onPress={() => void runDiagnosis(item)}
+                                  >
+                                    <Activity className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    isIconOnly
+                                    aria-label="编辑"
+                                    size="sm"
+                                    variant="light"
+                                    onPress={() => openEdit(item)}
+                                  >
+                                    <Pencil className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    isIconOnly
+                                    aria-label={
+                                      item.status === 1 ? "停用" : "启用"
+                                    }
+                                    size="sm"
+                                    variant="light"
+                                    onPress={() => void toggle(item)}
+                                  >
+                                    {item.status === 1 ? (
+                                      <Square className="h-4 w-4" />
+                                    ) : (
+                                      <Play className="h-4 w-4" />
+                                    )}
+                                  </Button>
+                                  <Button
+                                    isIconOnly
+                                    aria-label="删除"
+                                    color="danger"
+                                    size="sm"
+                                    variant="light"
+                                    onPress={() => void remove(item)}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                </>
+                              }
+                              identity={
+                                <>
+                                  <div className="break-words font-medium">
+                                    {item.name}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    <Chip size="sm" variant="bordered">
+                                      {item.protocol.toUpperCase()}
+                                    </Chip>
+                                    <Chip
+                                      color={businessStatus.color}
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      业务状态：{businessStatus.text}
+                                    </Chip>
+                                  </div>
+                                </>
+                              }
+                              route={
+                                <div className="text-sm">
+                                  <div className="flex flex-wrap gap-x-2 gap-y-1">
+                                    <span className="inline-flex min-w-0 items-center">
+                                      IP：
+                                      <CopyableEntryValue
+                                        label="入口 IP"
+                                        value={getEntryAddress(item)}
+                                      />
+                                    </span>
+                                    <span className="inline-flex items-center">
+                                      端口：
+                                      <CopyableEntryValue
+                                        label="入口端口"
+                                        value={item.inPort || null}
+                                      />
+                                    </span>
+                                  </div>
+                                  <div className="break-all text-default-500">
+                                    落地：{item.remoteAddr}
+                                  </div>
+                                </div>
+                              }
+                              traffic={
+                                <>
+                                  <div className="text-sm">
+                                    累计流量：
+                                    {formatTraffic(
+                                      Number(item.inFlow || 0) +
+                                        Number(item.outFlow || 0),
+                                    )}
+                                  </div>
+                                  <Button
+                                    className="mt-1 h-7 min-w-0 px-2 text-xs"
+                                    isDisabled={
+                                      Number(item.inFlow || 0) +
+                                        Number(item.outFlow || 0) <=
+                                      0
+                                    }
+                                    size="sm"
+                                    startContent={
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    }
+                                    variant="light"
+                                    onPress={() => setResetItem(item)}
+                                  >
+                                    重置流量
+                                  </Button>
+                                  <div className="mt-2">
+                                    <BusinessHealthSummary
+                                      compact
+                                      health={healthByID.get(item.id)}
+                                    />
+                                  </div>
+                                </>
+                              }
+                            />
+                          );
+                        })
+                      : undefined}
+                  </ForwardBusinessList>
+                </ForwardGroupContainer>
               );
             })}
           </div>
@@ -484,21 +648,19 @@ export default function SingleForwardPage() {
               }
             />
             <Select
-              errorMessage={errors.entryNodeId}
-              isInvalid={Boolean(errors.entryNodeId)}
-              label="前置入口"
-              selectedKeys={form.entryNodeId ? [String(form.entryNodeId)] : []}
+              errorMessage={errors.groupId}
+              isDisabled={Boolean(groupScopeId) || Boolean(form.id)}
+              isInvalid={Boolean(errors.groupId)}
+              label="业务分组"
+              selectedKeys={form.groupId ? [String(form.groupId)] : []}
               variant="bordered"
               onSelectionChange={(keys) =>
-                setForm((current) => ({
-                  ...current,
-                  entryNodeId: Number(Array.from(keys)[0] || 0) || null,
-                }))
+                selectBusinessGroup(Number(Array.from(keys)[0] || 0))
               }
             >
-              {nodes.map((node) => (
-                <SelectItem key={String(node.id)} textValue={node.name}>
-                  {node.name} ({node.status === 1 ? "在线" : "离线"})
+              {groups.map((group) => (
+                <SelectItem key={String(group.id)} textValue={group.name}>
+                  {group.name}（{group.entryNodeName}）
                 </SelectItem>
               ))}
             </Select>
@@ -553,6 +715,102 @@ export default function SingleForwardPage() {
               onPress={() => void submit()}
             >
               {form.id ? "保存修改" : "创建规则"}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={groupModalOpen}
+        placement="center"
+        size="md"
+        onOpenChange={setGroupModalOpen}
+      >
+        <ModalContent>
+          <ModalHeader>
+            {groupForm.id ? "重命名路径" : "新增单端口路径"}
+          </ModalHeader>
+          <ModalBody className="gap-4">
+            <Input
+              label="分组名称"
+              value={groupForm.name}
+              variant="bordered"
+              onChange={(event) =>
+                setGroupForm((current) => ({
+                  ...current,
+                  name: event.target.value,
+                }))
+              }
+            />
+            {!groupForm.id && (
+              <Select
+                label="前置入口"
+                selectedKeys={
+                  groupForm.entryNodeId ? [String(groupForm.entryNodeId)] : []
+                }
+                variant="bordered"
+                onSelectionChange={(keys) =>
+                  setGroupForm((current) => ({
+                    ...current,
+                    entryNodeId: Number(Array.from(keys)[0] || 0),
+                  }))
+                }
+              >
+                {nodes
+                  .filter(
+                    (node) =>
+                      !groups.some((group) => group.entryNodeId === node.id),
+                  )
+                  .map((node) => (
+                    <SelectItem key={String(node.id)} textValue={node.name}>
+                      {node.name}
+                    </SelectItem>
+                  ))}
+              </Select>
+            )}
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={() => setGroupModalOpen(false)}>
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={groupSaving}
+              onPress={() => void submitGroup()}
+            >
+              {groupForm.id ? "保存修改" : "创建路径"}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(deleteGroup)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && !groupSaving) setDeleteGroup(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>删除路径</ModalHeader>
+          <ModalBody>
+            仅空路径可以删除。路径内仍有业务时，系统会阻止删除且不会修改业务。
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={groupSaving}
+              variant="light"
+              onPress={() => setDeleteGroup(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="danger"
+              isLoading={groupSaving}
+              onPress={() => void confirmDeleteGroup()}
+            >
+              删除路径
             </Button>
           </ModalFooter>
         </ModalContent>

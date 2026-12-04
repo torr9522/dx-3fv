@@ -68,6 +68,20 @@ type ForwardPort struct {
 
 func (ForwardPort) TableName() string { return "forward_port" }
 
+// ForwardPageGroup is presentation metadata for direct and tunnel-backed
+// Forward pages. Runtime placement remains derived from ForwardPort/Tunnel.
+type ForwardPageGroup struct {
+	ID          int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	Kind        string `gorm:"type:varchar(20);not null;uniqueIndex:idx_forward_page_group_identity" json:"kind"`
+	Name        string `gorm:"type:varchar(100);not null" json:"name"`
+	EntryNodeID int64  `gorm:"column:entry_node_id;not null;default:0;uniqueIndex:idx_forward_page_group_identity;index" json:"entryNodeId"`
+	TunnelID    int64  `gorm:"column:tunnel_id;not null;default:0;uniqueIndex:idx_forward_page_group_identity;index" json:"tunnelId"`
+	CreatedTime int64  `gorm:"column:created_time;not null" json:"createdTime"`
+	UpdatedTime int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
+}
+
+func (ForwardPageGroup) TableName() string { return "forward_page_group" }
+
 type Node struct {
 	ID                      int64          `gorm:"primaryKey;autoIncrement"`
 	Name                    string         `gorm:"type:varchar(100);not null"`

@@ -117,6 +117,23 @@ export interface ForwardApiItem {
   [key: string]: unknown;
 }
 
+export type ForwardPageGroupKind = "single" | "tunnel";
+
+export interface ForwardPageGroupApiItem {
+  id: number;
+  kind: ForwardPageGroupKind;
+  name: string;
+  entryNodeId: number;
+  entryNodeName: string;
+  ixNodeId: number;
+  ixNodeName: string;
+  tunnelId: number;
+  status: number;
+  businessCount: number;
+  createdTime: number;
+  updatedTime: number;
+}
+
 export interface UserTunnelApiItem {
   id: number;
   name: string;
@@ -454,6 +471,7 @@ export interface ForwardMutationPayload {
   status?: number;
   forwardMode?: "agent" | "nftables";
   tunnelId?: number | null;
+  groupId?: number;
   entryNodeId?: number;
   protocol?: "tcp" | "udp" | "tcp+udp";
   inIp?: string;
