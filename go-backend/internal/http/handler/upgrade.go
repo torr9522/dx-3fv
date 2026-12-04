@@ -417,13 +417,24 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	}
 	h.reconcileSharedNodeRuntime(nodeID)
 	if !h.redeployLocalNodeRuntime(nodeID) {
-		_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, "degraded", time.Now().UnixMilli())
+		h.recordNodeRuntimeReconcileState(nodeID, false)
 		h.scheduleNodeLocalRuntimeRetry(nodeID)
 	} else {
-		_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, "running", time.Now().UnixMilli())
+		h.recordNodeRuntimeReconcileState(nodeID, true)
 		h.clearNodeLocalRuntimeRetry(nodeID)
 		h.probeNodeDependentHealth(nodeID)
 	}
+}
+
+func (h *Handler) recordNodeRuntimeReconcileState(nodeID int64, running bool) {
+	if h == nil || h.repo == nil || nodeID <= 0 {
+		return
+	}
+	state := "degraded"
+	if running {
+		state = "running"
+	}
+	_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, state, time.Now().UnixMilli())
 }
 
 // Local retries are separate from reconnect reconciliation: a failed local
@@ -476,9 +487,12 @@ func (h *Handler) retryNodeLocalRuntime(nodeID int64) {
 	h.upgradeMu.Unlock()
 	defer h.finishNodeOnlineRedeploy(nodeID)
 	if !h.redeployLocalNodeRuntime(nodeID) {
+		h.recordNodeRuntimeReconcileState(nodeID, false)
 		h.scheduleNodeLocalRuntimeRetry(nodeID)
 	} else {
+		h.recordNodeRuntimeReconcileState(nodeID, true)
 		h.clearNodeLocalRuntimeRetry(nodeID)
+		h.probeNodeDependentHealth(nodeID)
 	}
 }
 

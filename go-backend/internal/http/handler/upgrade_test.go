@@ -1,8 +1,12 @@
 package handler
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
+
+	"go-backend/internal/store/model"
+	"go-backend/internal/store/repo"
 )
 
 func TestStartNodeOnlineRedeploySkipsRecentReconnects(t *testing.T) {
@@ -110,5 +114,31 @@ func TestNextNodeOnlineRedeployFireAtDefersExpiredInFlightReconnect(t *testing.T
 	want := now.Add(nodeOnlineRedeployCooldown)
 	if !fireAt.Equal(want) {
 		t.Fatalf("expected queued reconnect at %s, got %s", want, fireAt)
+	}
+}
+
+func TestRecordNodeRuntimeReconcileStateRecoversDegradedNode(t *testing.T) {
+	r, err := repo.Open(filepath.Join(t.TempDir(), "runtime-reconcile-state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	now := time.Now().UnixMilli()
+	if err := r.DB().Create(&model.Node{ID: 54, Name: "retry-node", Secret: "retry-secret", ServerIP: "127.0.0.1", Port: "30000", Status: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.BeginNodeSession(54, now, "v1.0.8", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: r}
+	h.recordNodeRuntimeReconcileState(54, false)
+	liveness, err := r.ListNodeLiveness()
+	if err != nil || len(liveness) != 1 || liveness[0].NodeID != 54 || liveness[0].RuntimeState != "degraded" {
+		t.Fatalf("degraded state not persisted: liveness=%#v err=%v", liveness, err)
+	}
+	h.recordNodeRuntimeReconcileState(54, true)
+	liveness, err = r.ListNodeLiveness()
+	if err != nil || len(liveness) != 1 || liveness[0].NodeID != 54 || liveness[0].RuntimeState != "running" {
+		t.Fatalf("successful retry did not restore running state: liveness=%#v err=%v", liveness, err)
 	}
 }
