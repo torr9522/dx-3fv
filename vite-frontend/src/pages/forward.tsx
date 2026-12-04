@@ -21,11 +21,18 @@ import {
   arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
-  rectSortingStrategy,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import {
+  Activity,
+  Pencil,
+  Play,
+  RotateCcw,
+  Square,
+  Trash2,
+} from "lucide-react";
 
 import { AnimatedPage } from "@/components/animated-page";
 import { BusinessHealthSummary } from "@/components/business-health-summary";
@@ -38,20 +45,16 @@ import { formatTraffic } from "@/utils/traffic";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
-import { ForwardGroupContainer } from "@/components/forward-group-layout";
-import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
+import {
+  ForwardBusinessList,
+  ForwardBusinessRow,
+  ForwardGroupContainer,
+  ForwardPageToolbar,
+} from "@/components/forward-group-layout";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import { Textarea } from "@/shadcn-bridge/heroui/input";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableColumn,
-  TableHeader,
-  TableRow,
-} from "@/shadcn-bridge/heroui/table";
 import {
   Modal,
   ModalContent,
@@ -61,7 +64,6 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { Alert } from "@/shadcn-bridge/heroui/alert";
 import { Progress } from "@/shadcn-bridge/heroui/progress";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
@@ -94,7 +96,6 @@ import {
   type ForwardAddressItem,
   formatInAddress,
   formatRemoteAddress,
-  hasMultipleAddresses,
   resolveForwardAddressAction,
 } from "@/pages/forward/address";
 import {
@@ -137,6 +138,7 @@ interface Forward {
   inIp: string;
   inPort: number;
   remoteAddr: string;
+  protocol: "tcp" | "udp" | "tcp+udp";
   interfaceName?: string;
   strategy: string;
   status: number;
@@ -163,6 +165,10 @@ interface Tunnel {
   name: string;
   forwardMode?: "agent" | "nftables";
   type?: number;
+  status?: number;
+  protocol?: string;
+  entryNodeId?: number;
+  exitNodeId?: number;
   inIp?: string;
   inNodeId?: Array<{ nodeId: number }>;
   inNodePortSta?: number;
@@ -246,18 +252,6 @@ const FORWARD_GROUP_COLLAPSED_CONFIG_KEY = "forward_group_collapsed_map";
 const FORWARD_GROUP_ORDER_LOCAL_STORAGE_PREFIX = "forward-group-order";
 const FORWARD_GROUP_COLLAPSED_LOCAL_STORAGE_PREFIX = "forward-group-collapsed";
 const FORWARD_TUNNEL_GROUP_SORTABLE_PREFIX = "forward-tunnel-group";
-const FORWARD_GROUPED_TABLE_MIN_WIDTH_CLASS = "min-w-[1320px]";
-const FORWARD_GROUPED_TABLE_COLUMN_CLASS = {
-  select: "w-14",
-  drag: "w-10 pl-4",
-  name: "w-[200px]",
-  inbound: "w-[280px]",
-  target: "w-[280px]",
-  strategy: "w-[100px]",
-  totalFlow: "w-[120px]",
-  status: "w-[100px]",
-  actions: "w-[176px] text-right",
-} as const;
 
 const normalizeForwardUserName = (userName?: string): string => {
   const normalized = (userName || UNKNOWN_FORWARD_USER_NAME).trim();
@@ -284,6 +278,7 @@ const buildForwardTunnelGroupKey = (tunnelId?: number): string => {
   if (!Number.isInteger(normalized) || normalized <= 0) {
     return "__uncategorized__";
   }
+
   return `tunnel:${normalized}`;
 };
 
@@ -604,6 +599,10 @@ const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
       inIp: forward.inIp || "",
       inPort: forward.inPort ?? 0,
       remoteAddr: forward.remoteAddr || "",
+      protocol:
+        forward.protocol === "udp" || forward.protocol === "tcp+udp"
+          ? forward.protocol
+          : "tcp",
       strategy:
         typeof forward.strategy === "string" ? forward.strategy : "fifo",
       status: typeof forward.status === "number" ? forward.status : 0,
@@ -660,6 +659,8 @@ const SortableTunnelGroupContainer = ({
   onAddBusiness,
   onEditGroup,
   onDeleteGroup,
+  pageGroup,
+  tunnelDetails,
 }: {
   groupUserId: number;
   tunnel: ForwardTunnelGroup;
@@ -671,6 +672,8 @@ const SortableTunnelGroupContainer = ({
   onAddBusiness: () => void;
   onEditGroup?: () => void;
   onDeleteGroup?: () => void;
+  pageGroup?: ForwardPageGroupApiItem;
+  tunnelDetails?: Tunnel;
 }) => {
   const sortableId = buildTunnelGroupSortableId(groupUserId, tunnel.tunnelKey);
   const {
@@ -695,13 +698,19 @@ const SortableTunnelGroupContainer = ({
     willChange: isDragging ? "transform" : undefined,
     zIndex: isDragging ? 1 : undefined,
   };
+  const tunnelType = tunnelDetails?.type === 1 ? "端口转发" : "隧道转发";
+  const tunnelProtocol = (tunnelDetails?.protocol || "tcp").toUpperCase();
+  const pathDescription = pageGroup
+    ? `${pageGroup.entryNodeName || `Node #${pageGroup.entryNodeId}`} → ${pageGroup.ixNodeName || `Node #${pageGroup.ixNodeId}`}`
+    : `Tunnel #${tunnel.tunnelId}`;
+  const tunnelEnabled = tunnelDetails?.status !== 0;
 
   return (
     <div ref={setNodeRef} className={wrapperClassName} style={style}>
       <ForwardGroupContainer
         collapsed={collapsed}
         count={tunnel.items.length}
-        description={`稳定隧道路径 #${tunnel.tunnelId} · 流量倍率 ${formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}`}
+        description={`${pathDescription} · Tunnel #${tunnel.tunnelId} · ${tunnelType} · ${tunnelProtocol} · 流量倍率 ${formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}`}
         dragHandle={
           <div
             className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
@@ -712,9 +721,9 @@ const SortableTunnelGroupContainer = ({
             <span aria-hidden="true">⠿</span>
           </div>
         }
-        name={tunnel.tunnelName}
-        statusColor="primary"
-        statusText="路径已配置"
+        name={pageGroup?.name || tunnel.tunnelName}
+        statusColor={tunnelEnabled ? "success" : "default"}
+        statusText={tunnelEnabled ? "隧道运行中" : "隧道已停用"}
         onAddBusiness={onAddBusiness}
         onDelete={onDeleteGroup}
         onEdit={onEditGroup}
@@ -726,8 +735,20 @@ const SortableTunnelGroupContainer = ({
   );
 };
 
-// 可拖拽的规则卡片组件
-const SortableForwardCard = ({ forward, renderCard }: any) => {
+const SortableForwardBusinessRow = ({
+  forward,
+  selectedIds,
+  toggleSelect,
+  formatInAddress,
+  formatRemoteAddress,
+  handleServiceToggle,
+  handleEdit,
+  handleDelete,
+  handleDiagnose,
+  handleResetFlow,
+  showAddressModal,
+  health,
+}: any) => {
   const {
     attributes,
     listeners,
@@ -736,509 +757,150 @@ const SortableForwardCard = ({ forward, renderCard }: any) => {
     transition,
     isDragging,
   } = useSortable({ id: forward.id });
-
+  const businessStatus = getBusinessStatusDisplay(forward.status);
+  const flow = getForwardDisplayFlow(forward);
   const style: React.CSSProperties = {
-    transform: transform
-      ? CSS.Transform.toString({
-          ...transform,
-          x: Math.round(transform.x),
-          y: Math.round(transform.y),
-        })
-      : undefined,
+    transform: transform ? CSS.Transform.toString(transform) : undefined,
     transition: isDragging ? undefined : transition || undefined,
-    opacity: isDragging ? 0.5 : 1,
-    willChange: isDragging ? "transform" : undefined,
+    opacity: isDragging ? 0.55 : 1,
+    position: isDragging ? "relative" : undefined,
+    zIndex: isDragging ? 2 : undefined,
   };
 
   return (
-    <div ref={setNodeRef} className="h-full" style={style} {...attributes}>
-      {renderCard(forward, listeners)}
+    <div ref={setNodeRef} style={style}>
+      <ForwardBusinessRow
+        actions={
+          <>
+            <Button
+              isIconOnly
+              aria-label="诊断"
+              size="sm"
+              title="诊断"
+              variant="light"
+              onPress={() => handleDiagnose(forward)}
+            >
+              <Activity className="h-4 w-4" />
+            </Button>
+            <Button
+              isIconOnly
+              aria-label="编辑"
+              size="sm"
+              title="编辑"
+              variant="light"
+              onPress={() => handleEdit(forward)}
+            >
+              <Pencil className="h-4 w-4" />
+            </Button>
+            <Button
+              isIconOnly
+              aria-label={forward.serviceRunning ? "停用" : "启用"}
+              size="sm"
+              title={forward.serviceRunning ? "停用" : "启用"}
+              variant="light"
+              onPress={() => handleServiceToggle(forward)}
+            >
+              {forward.serviceRunning ? (
+                <Square className="h-4 w-4" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+            </Button>
+            <Button
+              isIconOnly
+              aria-label="删除"
+              color="danger"
+              size="sm"
+              title="删除"
+              variant="light"
+              onPress={() => handleDelete(forward)}
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </>
+        }
+        identity={
+          <div className="min-w-0">
+            <div className="flex min-w-0 items-start gap-2">
+              <Checkbox
+                aria-label={`选择 ${forward.name}`}
+                isSelected={selectedIds.has(forward.id)}
+                onValueChange={(checked) => toggleSelect(forward.id, checked)}
+              />
+              <button
+                aria-label={`拖拽排序 ${forward.name}`}
+                className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
+                title="拖拽业务排序"
+                type="button"
+                {...attributes}
+                {...listeners}
+              >
+                <span aria-hidden="true">⠿</span>
+              </button>
+              <div className="min-w-0">
+                <div className="break-words font-medium">{forward.name}</div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  <Chip size="sm" variant="bordered">
+                    {String(forward.protocol || "tcp").toUpperCase()}
+                  </Chip>
+                  <Chip color={businessStatus.color} size="sm" variant="flat">
+                    业务状态：{businessStatus.text}
+                  </Chip>
+                  <Chip
+                    color={forward.serviceRunning ? "success" : "default"}
+                    size="sm"
+                    variant="flat"
+                  >
+                    运行状态：{forward.serviceRunning ? "运行中" : "已停止"}
+                  </Chip>
+                </div>
+              </div>
+            </div>
+          </div>
+        }
+        route={
+          <div className="text-sm">
+            <button
+              className="block w-full break-all text-left hover:text-primary"
+              type="button"
+              onClick={() =>
+                showAddressModal(forward.inIp, forward.inPort, "入口端口")
+              }
+            >
+              入口：{formatInAddress(forward.inIp, forward.inPort)}
+            </button>
+            <button
+              className="block w-full break-all text-left text-default-500 hover:text-primary"
+              type="button"
+              onClick={() =>
+                showAddressModal(forward.remoteAddr, null, "目标地址")
+              }
+            >
+              目标：{formatRemoteAddress(forward.remoteAddr)}
+            </button>
+          </div>
+        }
+        traffic={
+          <div className="text-sm">
+            <div>累计流量</div>
+            <div className="text-default-500">{formatTraffic(flow)}</div>
+            <Button
+              className="mt-1 h-7 min-w-0 px-2 text-xs"
+              isDisabled={flow <= 0}
+              size="sm"
+              startContent={<RotateCcw className="h-3.5 w-3.5" />}
+              variant="light"
+              onPress={() => handleResetFlow(forward)}
+            >
+              重置流量
+            </Button>
+            <div className="mt-2">
+              <BusinessHealthSummary compact health={health} />
+            </div>
+          </div>
+        }
+      />
     </div>
-  );
-};
-
-// 可拖拽的表格行组件
-const SortableTableRow = ({
-  copyToClipboard,
-  forward,
-  selectedIds,
-  toggleSelect,
-  getStrategyDisplay,
-  formatInAddress,
-  formatRemoteAddress,
-  handleServiceToggle,
-  handleEdit,
-  handleDelete,
-  handleDiagnose,
-  handleResetFlow,
-  showAddressModal,
-  formatFlow,
-  health,
-}: any) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: forward.id });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition: isDragging ? "none" : transition,
-    opacity: isDragging ? 0.6 : 1,
-    zIndex: isDragging ? 50 : undefined,
-    position: isDragging ? ("relative" as const) : undefined,
-    willChange: "transform",
-    backgroundColor: isDragging ? "var(--nextui-default-100)" : undefined,
-  };
-
-  const strategyDisplay = getStrategyDisplay(forward.strategy);
-
-  return (
-    <TableRow key={forward.id} ref={setNodeRef} style={style}>
-      {true && (
-        <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.select}>
-          <Checkbox
-            isSelected={selectedIds.has(forward.id)}
-            onValueChange={(checked) => toggleSelect(forward.id, checked)}
-          />
-        </TableCell>
-      )}
-      <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.drag}>
-        <div
-          className="cursor-grab active:cursor-grabbing p-1 text-default-400 hover:text-default-600 transition-colors"
-          {...attributes}
-          {...listeners}
-          title="拖拽排序"
-        >
-          <svg
-            aria-hidden="true"
-            className="w-4 h-4"
-            fill="currentColor"
-            viewBox="0 0 20 20"
-          >
-            <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
-          </svg>
-        </div>
-      </TableCell>
-      <TableCell
-        className={`${FORWARD_GROUPED_TABLE_COLUMN_CLASS.name} whitespace-nowrap text-foreground cursor-pointer hover:text-primary transition-colors`}
-        onClick={() => copyToClipboard(forward.name, "规则名")}
-      >
-        {forward.name}
-      </TableCell>
-      <TableCell
-        className={`${FORWARD_GROUPED_TABLE_COLUMN_CLASS.inbound} max-w-[280px]`}
-      >
-        <button
-          className="w-full truncate rounded-md bg-default-100/50 px-2.5 py-1.5 text-left font-mono text-xs font-medium text-default-700 transition-all hover:bg-default-200 hover:shadow-sm cursor-pointer"
-          title={formatInAddress(forward.inIp, forward.inPort)}
-          type="button"
-          onClick={() =>
-            showAddressModal(forward.inIp, forward.inPort, "入口端口")
-          }
-        >
-          {formatInAddress(forward.inIp, forward.inPort)}
-        </button>
-      </TableCell>
-      <TableCell
-        className={`${FORWARD_GROUPED_TABLE_COLUMN_CLASS.target} max-w-[280px]`}
-      >
-        <button
-          className="w-full truncate rounded-md bg-default-100/50 px-2.5 py-1.5 text-left font-mono text-xs font-medium text-default-700 transition-all hover:bg-default-200 hover:shadow-sm cursor-pointer"
-          title={formatRemoteAddress(forward.remoteAddr)}
-          type="button"
-          onClick={() => showAddressModal(forward.remoteAddr, null, "目标地址")}
-        >
-          {formatRemoteAddress(forward.remoteAddr)}
-        </button>
-      </TableCell>
-      <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.strategy}>
-        <Chip
-          className="text-xs font-medium shrink-0 whitespace-nowrap"
-          color={strategyDisplay.color as any}
-          size="sm"
-          variant="flat"
-        >
-          {strategyDisplay.text}
-        </Chip>
-      </TableCell>
-      <TableCell
-        className={`${FORWARD_GROUPED_TABLE_COLUMN_CLASS.totalFlow} whitespace-nowrap`}
-      >
-        <span className="text-sm font-medium text-default-600 font-mono">
-          {formatFlow(getForwardDisplayFlow(forward))}
-        </span>
-      </TableCell>
-      <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.status}>
-        <div className="flex flex-col items-start gap-1.5">
-          <Switch
-            color="success"
-            isDisabled={forward.status !== 1 && forward.status !== 0}
-            isSelected={forward.serviceRunning}
-            size="sm"
-            onValueChange={() => handleServiceToggle(forward)}
-          />
-          <Chip
-            color={getBusinessStatusDisplay(forward.status).color}
-            size="sm"
-            variant="flat"
-          >
-            业务状态：{getBusinessStatusDisplay(forward.status).text}
-          </Chip>
-          <BusinessHealthSummary compact health={health} />
-        </div>
-      </TableCell>
-      <TableCell className={FORWARD_GROUPED_TABLE_COLUMN_CLASS.actions}>
-        <div className="flex justify-start gap-2 pl-2">
-          <Button
-            isIconOnly
-            className="bg-primary/10 text-primary hover:bg-primary/20"
-            size="sm"
-            title="编辑"
-            onPress={() => handleEdit(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-warning/10 text-warning hover:bg-warning/20"
-            size="sm"
-            title="诊断"
-            onPress={() => handleDiagnose(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-secondary/10 text-secondary hover:bg-secondary/20"
-            isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
-            size="sm"
-            aria-label="重置流量"
-            title="重置流量"
-            onPress={() => handleResetFlow(forward)}
-          >
-            <svg
-              aria-hidden="true"
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 00-13.657-3.657L4 8m16 8-2.343 2.657A8 8 0 014 15"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-danger/10 text-danger hover:bg-danger/20"
-            size="sm"
-            title="删除"
-            onPress={() => handleDelete(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
-  );
-};
-
-const SortableCompactTableRow = ({
-  copyToClipboard,
-  forward,
-  selectedIds,
-  toggleSelect,
-  getStrategyDisplay,
-  formatInAddress,
-  formatRemoteAddress,
-  handleServiceToggle,
-  handleEdit,
-  handleDelete,
-  handleDiagnose,
-  handleResetFlow,
-  showAddressModal,
-  hasMultipleAddresses,
-  formatFlow,
-  health,
-}: any) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: forward.id });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition: isDragging ? "none" : transition,
-    opacity: isDragging ? 0.6 : 1,
-    zIndex: isDragging ? 50 : undefined,
-    position: isDragging ? ("relative" as const) : undefined,
-    willChange: "transform",
-    backgroundColor: isDragging ? "var(--nextui-default-100)" : undefined,
-  };
-
-  const strategyDisplay = getStrategyDisplay(forward.strategy);
-
-  return (
-    <TableRow key={forward.id} ref={setNodeRef} style={style}>
-      {true && (
-        <TableCell>
-          <Checkbox
-            isSelected={selectedIds.has(forward.id)}
-            onValueChange={(checked) => toggleSelect(forward.id, checked)}
-          />
-        </TableCell>
-      )}
-      <TableCell
-        className={`${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <div
-          className="cursor-grab active:cursor-grabbing p-1 text-default-400 hover:text-default-600 transition-colors"
-          {...attributes}
-          {...listeners}
-        >
-          <svg
-            aria-hidden="true"
-            className="w-4 h-4"
-            fill="currentColor"
-            viewBox="0 0 20 20"
-          >
-            <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
-          </svg>
-        </div>
-      </TableCell>
-      <TableCell
-        className={`whitespace-nowrap text-foreground ${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <button
-          className="cursor-pointer hover:text-primary transition-colors text-left bg-transparent border-none p-0 outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1 rounded-sm"
-          type="button"
-          onClick={() => copyToClipboard(forward.name, "规则名")}
-        >
-          {forward.name}
-        </button>
-      </TableCell>
-      <TableCell
-        className={`whitespace-nowrap ${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <div className="flex items-center">
-          <span className="font-medium text-default-700 text-sm">
-            {forward.tunnelName}
-          </span>
-          {forward.tunnelTrafficRatio !== undefined &&
-            normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio) !== 1 && (
-              <span className="text-success font-bold text-[12px] ml-1.5 border border-success/30 rounded px-1 bg-success/10">
-                {formatTunnelTrafficRatio(forward.tunnelTrafficRatio)}
-              </span>
-            )}
-        </div>
-      </TableCell>
-      <TableCell
-        className={`max-w-[220px] ${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <button
-          className={`w-full truncate rounded-md bg-default-100/50 px-2.5 py-1.5 text-left font-mono text-xs font-medium text-default-700 transition-all ${
-            hasMultipleAddresses(forward.inIp)
-              ? "hover:bg-default-200 hover:shadow-sm cursor-pointer"
-              : "cursor-default"
-          }`}
-          title={formatInAddress(forward.inIp, forward.inPort)}
-          type="button"
-          onClick={() =>
-            showAddressModal(forward.inIp, forward.inPort, "入口端口")
-          }
-        >
-          {formatInAddress(forward.inIp, forward.inPort)}
-        </button>
-      </TableCell>
-      <TableCell
-        className={`max-w-[240px] ${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <button
-          className={`w-full truncate rounded-md bg-default-100/50 px-2.5 py-1.5 text-left font-mono text-xs font-medium text-default-700 transition-all ${
-            hasMultipleAddresses(forward.remoteAddr)
-              ? "hover:bg-default-200 hover:shadow-sm cursor-pointer"
-              : "cursor-default"
-          }`}
-          title={formatRemoteAddress(forward.remoteAddr)}
-          type="button"
-          onClick={() => showAddressModal(forward.remoteAddr, null, "目标地址")}
-        >
-          {formatRemoteAddress(forward.remoteAddr)}
-        </button>
-      </TableCell>
-
-      <TableCell
-        className={`${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <Chip
-          className="text-sm font-medium shrink-0 whitespace-nowrap"
-          color={strategyDisplay.color as any}
-          size="sm"
-          variant="flat"
-        >
-          {strategyDisplay.text}
-        </Chip>
-      </TableCell>
-      <TableCell
-        className={`whitespace-nowrap ${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <span className="text-sm font-medium text-default-600 font-mono">
-          {formatFlow(getForwardDisplayFlow(forward))}
-        </span>
-      </TableCell>
-      <TableCell
-        className={`${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <div className="flex flex-col items-start gap-1.5">
-          <Switch
-            color="success"
-            isDisabled={forward.status !== 1 && forward.status !== 0}
-            isSelected={forward.serviceRunning}
-            size="sm"
-            onValueChange={() => handleServiceToggle(forward)}
-          />
-          <Chip
-            color={getBusinessStatusDisplay(forward.status).color}
-            size="sm"
-            variant="flat"
-          >
-            业务状态：{getBusinessStatusDisplay(forward.status).text}
-          </Chip>
-          <BusinessHealthSummary compact health={health} />
-        </div>
-      </TableCell>
-      <TableCell
-        className={`${selectedIds.has(forward.id) ? "bg-primary-50/70 dark:bg-primary-900/40" : ""}`}
-      >
-        <div className="flex justify-start gap-2 pl-2">
-          <Button
-            isIconOnly
-            className="bg-primary/10 text-primary hover:bg-primary/20"
-            size="sm"
-            onPress={() => handleEdit(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-warning/10 text-warning hover:bg-warning/20"
-            size="sm"
-            onPress={() => handleDiagnose(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-secondary/10 text-secondary hover:bg-secondary/20"
-            isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
-            size="sm"
-            aria-label="重置流量"
-            title="重置流量"
-            onPress={() => handleResetFlow(forward)}
-          >
-            <svg
-              aria-hidden="true"
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 00-13.657-3.657L4 8m16 8-2.343 2.657A8 8 0 014 15"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-          <Button
-            isIconOnly
-            className="bg-danger/10 text-danger hover:bg-danger/20"
-            size="sm"
-            onPress={() => handleDelete(forward)}
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                strokeWidth={2}
-              />
-            </svg>
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
   );
 };
 
@@ -1344,17 +1006,6 @@ export default function ForwardPage() {
   //   const isMobile = useMobileBreakpoint();
   // searchKeyword removed
   // isSearchVisible removed
-
-  // 显示模式状态 - 从localStorage读取，默认为平铺显示
-  const [viewMode, setViewMode] = useState<"grouped" | "direct">(() => {
-    try {
-      const savedMode = localStorage.getItem("forward-view-mode");
-
-      return (savedMode as "grouped" | "direct") || "direct";
-    } catch {
-      return "direct";
-    }
-  });
 
   // 筛选状态
   // filterUserId removed
@@ -1488,7 +1139,6 @@ export default function ForwardPage() {
   >([]);
 
   // 批量操作相关状态
-  const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const [batchChangeTunnelModalOpen, setBatchChangeTunnelModalOpen] =
@@ -2039,16 +1689,6 @@ export default function ForwardPage() {
     [],
   );
 
-  // 切换显示模式并保存到localStorage
-  const handleViewModeChange = () => {
-    const newMode = viewMode === "grouped" ? "direct" : "grouped";
-
-    setViewMode(newMode);
-    try {
-      localStorage.setItem("forward-view-mode", newMode);
-    } catch {}
-  };
-
   const applyForwardList = useCallback(
     async (items: Forward[]) => {
       const mergedForwards = await mergeFederationShareFlow(
@@ -2232,6 +1872,7 @@ export default function ForwardPage() {
     }
 
     const targetValidation = validateLandingTargets(form.landingTargets);
+
     setLandingErrors(targetValidation.fieldErrors);
     if (!targetValidation.valid) {
       newErrors.landingTargets = "落地目标格式错误";
@@ -2255,6 +1896,7 @@ export default function ForwardPage() {
   const submitForwardGroup = async () => {
     if (!groupForm.name.trim() || (!groupForm.id && !groupForm.tunnelId)) {
       toast.error("请填写分组名称并选择实际隧道路径");
+
       return;
     }
     setGroupSaving(true);
@@ -2269,6 +1911,7 @@ export default function ForwardPage() {
     setGroupSaving(false);
     if (result.code !== 0) {
       toast.error(result.msg || "保存隧道路径失败");
+
       return;
     }
     toast.success(groupForm.id ? "路径名称已更新" : "隧道路径已创建");
@@ -2284,6 +1927,7 @@ export default function ForwardPage() {
     setGroupSaving(false);
     if (result.code !== 0) {
       toast.error(result.msg || "删除隧道路径失败");
+
       return;
     }
     toast.success("隧道路径已删除");
@@ -2821,11 +2465,6 @@ export default function ForwardPage() {
     }
   };
 
-  // 格式化流量
-  const formatFlow = (value: number): string => {
-    return formatTraffic(value);
-  };
-
   // 显示地址列表弹窗
   const showAddressModal = (
     addressString: string,
@@ -3189,23 +2828,6 @@ export default function ForwardPage() {
     }
   };
 
-  // 获取状态显示
-  const getStatusDisplay = getBusinessStatusDisplay;
-
-  // 获取策略显示
-  const getStrategyDisplay = (strategy: string) => {
-    switch (strategy) {
-      case "fifo":
-        return { color: "primary", text: "主备" };
-      case "round":
-        return { color: "success", text: "轮询" };
-      case "rand":
-        return { color: "warning", text: "随机" };
-      default:
-        return { color: "default", text: "未知" };
-    }
-  };
-
   // 处理拖拽结束
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
@@ -3403,7 +3025,6 @@ export default function ForwardPage() {
           percent: outcome.progressPercent ?? 75,
         });
         setSelectedIds(new Set());
-        setSelectMode(false);
         if (outcome.closeDeleteModal) {
           setBatchDeleteModalOpen(false);
         }
@@ -3442,7 +3063,6 @@ export default function ForwardPage() {
           percent: outcome.progressPercent ?? 75,
         });
         setSelectedIds(new Set());
-        setSelectMode(false);
         await refreshForwardList(false);
       }
     } finally {
@@ -3477,7 +3097,6 @@ export default function ForwardPage() {
           percent: outcome.progressPercent ?? 75,
         });
         setSelectedIds(new Set());
-        setSelectMode(false);
         await refreshForwardList(false);
       }
     } finally {
@@ -3513,7 +3132,6 @@ export default function ForwardPage() {
           percent: outcome.progressPercent ?? 75,
         });
         setSelectedIds(new Set());
-        setSelectMode(false);
         if (outcome.closeChangeTunnelModal) {
           setBatchChangeTunnelModalOpen(false);
         }
@@ -3858,41 +3476,10 @@ export default function ForwardPage() {
     );
   }, [compactMode, orderedForwards, groupedForwards]);
 
-  const sortableForwardIds = useMemo(
-    () => sortedForwards.map((f) => f.id).filter((id) => id > 0),
-    [sortedForwards],
-  );
-
   const selectAll = () => {
     const allIds = sortedForwards.map((f) => f.id);
 
     setSelectedIds(new Set(allIds));
-  };
-
-  const isAllSelected = useMemo(() => {
-    return (
-      sortedForwards &&
-      sortedForwards.length > 0 &&
-      selectedIds.size === sortedForwards.length
-    );
-  }, [sortedForwards, selectedIds]);
-
-  const isIndeterminate = useMemo(() => {
-    return (
-      selectedIds.size > 0 &&
-      sortedForwards &&
-      selectedIds.size < sortedForwards.length
-    );
-  }, [sortedForwards, selectedIds]);
-
-  const handleSelectAllToggle = (isSelected: boolean) => {
-    if (isSelected) {
-      const allIds = sortedForwards.map((f) => f.id);
-
-      setSelectedIds(new Set(allIds));
-    } else {
-      setSelectedIds(new Set());
-    }
   };
 
   const toggleTunnelGroupCollapsed = (userId: number, tunnelKey: string) => {
@@ -3959,321 +3546,20 @@ export default function ForwardPage() {
     return users;
   }, [forwards, isAdmin, tokenUserId]);
 
-  // 渲染规则卡片
-  const renderForwardCard = (forward: Forward, listeners?: any) => {
-    const statusDisplay = getStatusDisplay(forward.status);
-    const strategyDisplay = getStrategyDisplay(forward.strategy);
-
-    return (
-      <Card
-        key={forward.id}
-        className="group h-full flex flex-col overflow-hidden bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]"
-      >
-        <CardHeader className="pb-2 md:pb-2">
-          <div className="flex justify-between items-start w-full">
-            {true && (
-              <Checkbox
-                className="mr-2"
-                isSelected={selectedIds.has(forward.id)}
-                onValueChange={(checked) => toggleSelect(forward.id, checked)}
-              />
-            )}
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-foreground truncate text-sm">
-                {forward.name}
-              </h3>
-            </div>
-            <div className="flex items-center gap-1.5 ml-2">
-              <Switch
-                isDisabled={forward.status !== 1 && forward.status !== 0}
-                isSelected={forward.serviceRunning}
-                size="sm"
-                onValueChange={() => handleServiceToggle(forward)}
-              />
-              <Chip
-                className="text-xs"
-                color={statusDisplay.color as any}
-                size="sm"
-                variant="flat"
-              >
-                业务状态：{statusDisplay.text}
-              </Chip>
-              {viewMode === "direct" && (
-                <div
-                  className="cursor-grab active:cursor-grabbing p-1 -mr-1 text-default-400 hover:text-default-600 transition-colors touch-manipulation flex-shrink-0"
-                  {...listeners}
-                  style={{ touchAction: "none" }}
-                  title="拖拽排序"
-                >
-                  <svg
-                    aria-hidden="true"
-                    className="w-4 h-4"
-                    fill="currentColor"
-                    viewBox="0 0 20 20"
-                  >
-                    <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
-                  </svg>
-                </div>
-              )}
-            </div>
-          </div>
-        </CardHeader>
-
-        <CardBody className="flex flex-1 flex-col pt-0 pb-3 md:pt-0 md:pb-3">
-          <div className="space-y-2 flex-1">
-            <BusinessHealthSummary health={healthByID.get(forward.id)} />
-            {/* 地址信息 */}
-            <div className="space-y-1">
-              <button
-                className={`cursor-pointer px-2 py-1 bg-white/20 dark:bg-black/20 backdrop-blur-md rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
-                  hasMultipleAddresses(forward.inIp)
-                    ? "hover:bg-default-100 dark:hover:bg-default-200/50"
-                    : ""
-                }`}
-                title={formatInAddress(forward.inIp, forward.inPort)}
-                type="button"
-                onClick={() =>
-                  showAddressModal(forward.inIp, forward.inPort, "入口端口")
-                }
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    <span className="text-xs font-medium text-default-600 flex-shrink-0">
-                      入口:
-                    </span>
-                    <code className="text-xs font-mono text-foreground truncate min-w-0">
-                      {formatInAddress(forward.inIp, forward.inPort)}
-                    </code>
-                  </div>
-                  {hasMultipleAddresses(forward.inIp) && (
-                    <svg
-                      aria-hidden="true"
-                      className="w-3 h-3 text-default-400 flex-shrink-0"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                      />
-                    </svg>
-                  )}
-                </div>
-              </button>
-
-              <button
-                className={`cursor-pointer px-2 py-1 bg-white/20 dark:bg-black/20 backdrop-blur-md rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
-                  hasMultipleAddresses(forward.remoteAddr)
-                    ? "hover:bg-default-100 dark:hover:bg-default-200/50"
-                    : ""
-                }`}
-                title={formatRemoteAddress(forward.remoteAddr)}
-                type="button"
-                onClick={() =>
-                  showAddressModal(forward.remoteAddr, null, "目标地址")
-                }
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    <span className="text-xs font-medium text-default-600 flex-shrink-0">
-                      目标:
-                    </span>
-                    <code className="text-xs font-mono text-foreground truncate min-w-0">
-                      {formatRemoteAddress(forward.remoteAddr)}
-                    </code>
-                  </div>
-                  {hasMultipleAddresses(forward.remoteAddr) && (
-                    <svg
-                      aria-hidden="true"
-                      className="w-3 h-3 text-default-400 flex-shrink-0"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                      />
-                    </svg>
-                  )}
-                </div>
-              </button>
-            </div>
-
-            {/* 统计信息 */}
-            <div className="flex flex-wrap items-center justify-between pt-2 border-t border-divider gap-1">
-              <Chip
-                className="text-xs whitespace-nowrap shrink-0"
-                color={strategyDisplay.color as any}
-                size="sm"
-                variant="flat"
-              >
-                {strategyDisplay.text}
-              </Chip>
-              {(forward.inFlow || 0) + (forward.outFlow || 0) > 0 ? (
-                <>
-                  <div className="flex items-center gap-1">
-                    <Chip
-                      className="text-xs whitespace-nowrap"
-                      color="primary"
-                      size="sm"
-                      variant="flat"
-                    >
-                      ↑{formatFlow(forward.inFlow || 0)}
-                    </Chip>
-                  </div>
-                  <Chip
-                    className="text-xs whitespace-nowrap"
-                    color="success"
-                    size="sm"
-                    variant="flat"
-                  >
-                    ↓{formatFlow(forward.outFlow || 0)}
-                  </Chip>
-                </>
-              ) : (forward.federationShareFlow || 0) > 0 ? (
-                <Chip
-                  className="text-xs whitespace-nowrap"
-                  color="secondary"
-                  size="sm"
-                  variant="flat"
-                >
-                  共享 {formatFlow(forward.federationShareFlow || 0)}
-                </Chip>
-              ) : (
-                <Chip
-                  className="text-xs whitespace-nowrap"
-                  color="default"
-                  size="sm"
-                  variant="flat"
-                >
-                  总流量 {formatFlow(0)}
-                </Chip>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5 mt-3">
-            <Button
-              className="flex-1 min-h-8"
-              color="primary"
-              size="sm"
-              startContent={
-                <svg
-                  aria-hidden="true"
-                  className="w-3 h-3"
-                  fill="currentColor"
-                  viewBox="0 0 20 20"
-                >
-                  <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" />
-                </svg>
-              }
-              variant="flat"
-              onPress={() => handleEdit(forward)}
-            >
-              编辑
-            </Button>
-            <Button
-              className="flex-1 min-h-8"
-              color="warning"
-              size="sm"
-              startContent={
-                <svg
-                  aria-hidden="true"
-                  className="w-3 h-3"
-                  fill="currentColor"
-                  viewBox="0 0 20 20"
-                >
-                  <path
-                    clipRule="evenodd"
-                    d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-                    fillRule="evenodd"
-                  />
-                </svg>
-              }
-              variant="flat"
-              onPress={() => handleDiagnose(forward)}
-            >
-              诊断
-            </Button>
-            <Button
-              className="flex-1 min-h-8"
-              color="secondary"
-              isDisabled={(forward.inFlow || 0) + (forward.outFlow || 0) <= 0}
-              size="sm"
-              aria-label="重置流量"
-              startContent={
-                <svg
-                  aria-hidden="true"
-                  className="w-3 h-3"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    d="M4 4v6h6M20 20v-6h-6M20 9a8 8 0 00-13.657-3.657L4 8m16 8-2.343 2.657A8 8 0 014 15"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                  />
-                </svg>
-              }
-              variant="flat"
-              onPress={() => handleResetFlow(forward)}
-            >
-              重置流量
-            </Button>
-            <Button
-              className="flex-1 min-h-8"
-              color="danger"
-              size="sm"
-              startContent={
-                <svg
-                  aria-hidden="true"
-                  className="w-3 h-3"
-                  fill="currentColor"
-                  viewBox="0 0 20 20"
-                >
-                  <path
-                    clipRule="evenodd"
-                    d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"
-                    fillRule="evenodd"
-                  />
-                  <path
-                    clipRule="evenodd"
-                    d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 012 0v4a1 1 0 11-2 0V7zM12 7a1 1 0 012 0v4a1 1 0 11-2 0V7z"
-                    fillRule="evenodd"
-                  />
-                </svg>
-              }
-              variant="flat"
-              onPress={() => handleDelete(forward)}
-            >
-              删除
-            </Button>
-          </div>
-        </CardBody>
-      </Card>
-    );
-  };
-
   if (loading || !groupPreferenceHydrated) {
     return <PageLoadingState message="正在加载..." />;
   }
 
   return (
-    <AnimatedPage className="px-3 lg:px-6 py-8">
-      <div className="mb-5">
-        <h1 className="text-xl font-semibold">隧道转发</h1>
-        <p className="mt-1 text-sm text-default-500">
-          使用 Tunnel 的 Forward 业务规则
-        </p>
-      </div>
+    <AnimatedPage className="space-y-5 px-3 py-6 lg:px-6">
+      <ForwardPageToolbar
+        busy={loading}
+        description="按实际 GZ 到 IX Tunnel 路径组织转发业务"
+        title="隧道转发"
+        onAddBusiness={() => handleAdd()}
+        onAddPath={isAdmin ? openNewForwardGroup : undefined}
+        onRefresh={() => void loadData()}
+      />
       {/* 页面头部 */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between mb-6 gap-3">
         <div className="flex-1 flex items-center gap-2">
@@ -4383,56 +3669,6 @@ export default function ForwardPage() {
               </>
             ) : (
               <>
-                <Button
-                  isIconOnly
-                  aria-label="刷新"
-                  size="sm"
-                  title="刷新"
-                  variant="flat"
-                  onPress={() => void loadData()}
-                >
-                  <span aria-hidden="true">↻</span>
-                </Button>
-                {/* 显示模式切换按钮 */}
-                <Button
-                  isIconOnly
-                  aria-label={
-                    viewMode === "grouped" ? "切换到直接显示" : "切换到分类显示"
-                  }
-                  className="text-sm"
-                  color="default"
-                  size="sm"
-                  title={
-                    viewMode === "grouped" ? "切换到直接显示" : "切换到分类显示"
-                  }
-                  variant="flat"
-                  onPress={handleViewModeChange}
-                >
-                  {viewMode === "grouped" ? (
-                    <svg
-                      aria-hidden="true"
-                      className="w-4 h-4"
-                      fill="currentColor"
-                      viewBox="0 0 20 20"
-                    >
-                      <path
-                        clipRule="evenodd"
-                        d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zM3 10a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1v-2zM3 16a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1v-2z"
-                        fillRule="evenodd"
-                      />
-                    </svg>
-                  ) : (
-                    <svg
-                      aria-hidden="true"
-                      className="w-4 h-4"
-                      fill="currentColor"
-                      viewBox="0 0 20 20"
-                    >
-                      <path d="M3 4a1 1 0 011-1h12a1 1 0 011 1v2a1 1 0 01-1 1H4a1 1 0 01-1-1V4zM3 10a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1v-6zM14 9a1 1 0 00-1 1v6a1 1 0 001 1h2a1 1 0 001-1v-6a1 1 0 00-1-1h-2z" />
-                    </svg>
-                  )}
-                </Button>
-
                 {/* 导入按钮 */}
                 <Button
                   color="warning"
@@ -4453,25 +3689,6 @@ export default function ForwardPage() {
                 >
                   导出
                 </Button>
-
-                <Button
-                  color="primary"
-                  size="sm"
-                  variant="flat"
-                  onPress={() => handleAdd()}
-                >
-                  新增业务
-                </Button>
-                {isAdmin && (
-                  <Button
-                    color="primary"
-                    size="sm"
-                    variant="flat"
-                    onPress={openNewForwardGroup}
-                  >
-                    新增路径
-                  </Button>
-                )}
               </>
             )}
           </div>
@@ -4537,437 +3754,7 @@ export default function ForwardPage() {
         </div>
       )}
 
-      {/* 根据显示模式渲染不同内容 */}
-      {compactMode ? (
-        viewMode === "grouped" ? (
-          sortedForwards.length > 0 ? (
-            <>
-              <div className="flex items-center justify-between px-1 mb-3">
-                <span className="text-sm font-semibold text-foreground">
-                  全部规则
-                </span>
-                <span className="text-xs text-default-600">
-                  {sortedForwards.length} 条规则
-                </span>
-              </div>
-              <Card className="rounded-2xl border border-white/80 dark:border-white/10 bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
-                <DndContext
-                  collisionDetection={pointerWithin}
-                  sensors={sensors}
-                  onDragEnd={handleDragEnd}
-                >
-                  <SortableContext
-                    items={sortableForwardIds}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <Table
-                      aria-label="全部规则列表"
-                      className="table-fixed min-w-[1160px]"
-                      classNames={{
-                        wrapper:
-                          "bg-transparent p-0 shadow-none border-none overflow-auto rounded-[24px]",
-                        th: "bg-default-100/50 text-default-600 font-semibold text-sm border-b border-divider py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
-                        td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
-                        tr: "hover:bg-white/10 dark:hover:bg-white/5 transition-colors group",
-                      }}
-                    >
-                      <TableHeader>
-                        {true && (
-                          <TableColumn className="w-14">
-                            {/* @ts-ignore */}
-                            <Checkbox
-                              aria-label="全选"
-                              isIndeterminate={isIndeterminate}
-                              isSelected={isAllSelected}
-                              onValueChange={handleSelectAllToggle}
-                            />
-                          </TableColumn>
-                        )}
-                        <TableColumn className="w-16 pl-2 whitespace-nowrap min-w-[60px]">
-                          排序
-                        </TableColumn>
-                        <TableColumn className="w-[180px]">规则名</TableColumn>
-                        <TableColumn className="w-[180px]">
-                          隧道
-                          <sup className="text-success font-bold text-[10px] mr-1">
-                            ‾倍率
-                          </sup>
-                        </TableColumn>
-                        <TableColumn className="w-[180px]">入口</TableColumn>
-                        <TableColumn className="w-[180px]">目标</TableColumn>
-                        <TableColumn className="w-[80px]">策略</TableColumn>
-                        <TableColumn className="w-[100px]">用量</TableColumn>
-                        <TableColumn className="w-[80px]">状态</TableColumn>
-                        <TableColumn align="left" className="w-[160px] pl-4">
-                          操作
-                        </TableColumn>
-                      </TableHeader>
-                      <TableBody
-                        emptyContent="暂无规则配置"
-                        items={sortedForwards}
-                      >
-                        {(forward) => (
-                          <SortableCompactTableRow
-                            copyToClipboard={copyToClipboard}
-                            formatFlow={formatFlow}
-                            formatInAddress={formatInAddress}
-                            formatRemoteAddress={formatRemoteAddress}
-                            forward={forward}
-                            getStrategyDisplay={getStrategyDisplay}
-                            handleDelete={handleDelete}
-                            handleDiagnose={handleDiagnose}
-                            handleEdit={handleEdit}
-                            handleResetFlow={handleResetFlow}
-                            handleServiceToggle={handleServiceToggle}
-                            health={healthByID.get(forward.id)}
-                            hasMultipleAddresses={hasMultipleAddresses}
-                            selectMode={selectMode}
-                            selectedIds={selectedIds}
-                            showAddressModal={showAddressModal}
-                            toggleSelect={toggleSelect}
-                          />
-                        )}
-                      </TableBody>
-                    </Table>
-                  </SortableContext>
-                </DndContext>
-              </Card>
-            </>
-          ) : (
-            <Card className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
-              <CardBody className="text-center py-20 flex flex-col items-center justify-center min-h-[240px]">
-                <h3 className="text-xl font-medium text-foreground tracking-tight mb-2">
-                  暂无规则配置
-                </h3>
-                <p className="text-default-500 text-sm max-w-xs mx-auto leading-relaxed">
-                  还没有创建任何规则配置，点击上方按钮开始创建
-                </p>
-              </CardBody>
-            </Card>
-          )
-        ) : sortedForwards.length > 0 ? (
-          <>
-            <div className="flex items-center justify-between px-1 mb-3">
-              <span className="text-sm font-semibold text-foreground">
-                全部规则
-              </span>
-              <span className="text-xs text-default-600">
-                {sortedForwards.length} 条规则
-              </span>
-            </div>
-            <DndContext
-              collisionDetection={pointerWithin}
-              sensors={sensors}
-              onDragEnd={handleDragEnd}
-              onDragStart={() => {}}
-            >
-              <SortableContext
-                items={sortableForwardIds}
-                strategy={rectSortingStrategy}
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                  {sortedForwards.map((forward) =>
-                    forward && forward.id ? (
-                      <SortableForwardCard
-                        key={forward.id}
-                        forward={forward}
-                        renderCard={renderForwardCard}
-                      />
-                    ) : null,
-                  )}
-                </div>
-              </SortableContext>
-            </DndContext>
-          </>
-        ) : (
-          <Card className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
-            <CardBody className="text-center py-20 flex flex-col items-center justify-center min-h-[240px]">
-              <h3 className="text-xl font-medium text-foreground tracking-tight mb-2">
-                暂无规则配置
-              </h3>
-              <p className="text-default-500 text-sm max-w-xs mx-auto leading-relaxed">
-                还没有创建任何规则配置，点击上方按钮开始创建
-              </p>
-            </CardBody>
-          </Card>
-        )
-      ) : viewMode === "grouped" ? (
-        sortedForwards.length > 0 ? (
-          <div className="space-y-4">
-            {groupedForwards.map((group) => {
-              const isSelfGroup =
-                isAdmin && tokenUserId !== null && group.userId === tokenUserId;
-              const groupForwardCount = group.tunnels.reduce(
-                (total, tunnel) => total + tunnel.items.length,
-                0,
-              );
-
-              return (
-                <div
-                  key={`grouped-table-${group.userId}-${group.userName}`}
-                  className="rounded-2xl border border-white/80 dark:border-white/10 bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl shadow-[0_15px_35px_rgba(0,0,0,0.1)]"
-                >
-                  <div className="flex items-center justify-between border-b border-white/20 dark:border-white/10 bg-white/20 dark:bg-black/20 backdrop-blur-3xl px-5 py-4">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">
-                        {group.userName}
-                      </span>
-                      {isSelfGroup && (
-                        <Chip color="primary" size="sm" variant="flat">
-                          管理员本人
-                        </Chip>
-                      )}
-                    </div>
-                    <span className="text-xs text-default-600">
-                      {groupForwardCount} 条规则
-                    </span>
-                  </div>
-
-                  <div className="space-y-4 p-4">
-                    <DndContext
-                      collisionDetection={pointerWithin}
-                      sensors={sensors}
-                      onDragEnd={handleDragEnd}
-                    >
-                      <SortableContext
-                        items={group.tunnels.map((tunnel) =>
-                          buildTunnelGroupSortableId(
-                            group.userId,
-                            tunnel.tunnelKey,
-                          ),
-                        )}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        {group.tunnels.map((tunnel) => {
-                          const tunnelSortableForwardIds = tunnel.items
-                            .map((item) => item.id)
-                            .filter((id) => id > 0);
-                          const tunnelSelectedCount =
-                            tunnelSortableForwardIds.reduce(
-                              (count, id) =>
-                                count + (selectedIds.has(id) ? 1 : 0),
-                              0,
-                            );
-                          const isTunnelAllSelected =
-                            tunnelSortableForwardIds.length > 0 &&
-                            tunnelSelectedCount ===
-                              tunnelSortableForwardIds.length;
-                          const isTunnelIndeterminate =
-                            tunnelSelectedCount > 0 &&
-                            tunnelSelectedCount <
-                              tunnelSortableForwardIds.length;
-
-                          const handleTunnelSelectAllToggle = (
-                            isSelected: boolean,
-                          ) => {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev);
-
-                              if (isSelected) {
-                                tunnelSortableForwardIds.forEach((id) => {
-                                  next.add(id);
-                                });
-
-                                return next;
-                              }
-
-                              tunnelSortableForwardIds.forEach((id) => {
-                                next.delete(id);
-                              });
-
-                              return next;
-                            });
-                          };
-                          const collapsed =
-                            sanitizedCollapsedTunnelGroups[
-                              buildTunnelGroupCollapseKey(
-                                group.userId,
-                                tunnel.tunnelKey,
-                              )
-                            ] === true;
-                          const pageGroup = forwardGroupByTunnelId.get(
-                            tunnel.tunnelId,
-                          );
-
-                          return (
-                            <SortableTunnelGroupContainer
-                              key={`grouped-table-${group.userId}-${tunnel.tunnelKey}`}
-                              bodyClassName=""
-                              collapsed={collapsed}
-                              groupUserId={group.userId}
-                              tunnel={tunnel}
-                              wrapperClassName="rounded-2xl border border-white/80 dark:border-white/10 bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl shadow-[0_15px_35px_rgba(0,0,0,0.1)]"
-                              onAddBusiness={() =>
-                                handleAdd(tunnel.tunnelId, pageGroup?.id)
-                              }
-                              onDeleteGroup={
-                                isAdmin && pageGroup
-                                  ? () => setGroupToDelete(pageGroup)
-                                  : undefined
-                              }
-                              onEditGroup={
-                                isAdmin && pageGroup
-                                  ? () => openEditForwardGroup(pageGroup)
-                                  : undefined
-                              }
-                              onToggleCollapsed={() =>
-                                toggleTunnelGroupCollapsed(
-                                  group.userId,
-                                  tunnel.tunnelKey,
-                                )
-                              }
-                            >
-                              <DndContext
-                                collisionDetection={pointerWithin}
-                                sensors={sensors}
-                                onDragEnd={handleDragEnd}
-                              >
-                                <SortableContext
-                                  items={tunnelSortableForwardIds}
-                                  strategy={verticalListSortingStrategy}
-                                >
-                                  <Table
-                                    aria-label={`${group.userName}-${tunnel.tunnelName}规则列表`}
-                                    className={`table-fixed ${FORWARD_GROUPED_TABLE_MIN_WIDTH_CLASS}`}
-                                    classNames={{
-                                      wrapper:
-                                        "bg-transparent p-0 shadow-none border-none overflow-auto rounded-2xl",
-                                      th: "bg-transparent text-default-600 font-semibold text-sm border-b border-white/20 dark:border-white/10 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
-                                      td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
-                                      tr: "hover:bg-white/40 dark:hover:bg-white/10 transition-colors",
-                                    }}
-                                  >
-                                    <TableHeader>
-                                      {true && (
-                                        <TableColumn className="w-14">
-                                          {/* @ts-ignore */}
-                                          <Checkbox
-                                            aria-label="全选"
-                                            isIndeterminate={
-                                              isTunnelIndeterminate
-                                            }
-                                            isSelected={isTunnelAllSelected}
-                                            onValueChange={
-                                              handleTunnelSelectAllToggle
-                                            }
-                                          />
-                                        </TableColumn>
-                                      )}
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.drag
-                                        }
-                                      />
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.name
-                                        }
-                                      >
-                                        名称
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.inbound
-                                        }
-                                      >
-                                        入口
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.target
-                                        }
-                                      >
-                                        目标
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.strategy
-                                        }
-                                      >
-                                        策略
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.totalFlow
-                                        }
-                                      >
-                                        总流量
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.status
-                                        }
-                                      >
-                                        状态
-                                      </TableColumn>
-                                      <TableColumn
-                                        className={
-                                          FORWARD_GROUPED_TABLE_COLUMN_CLASS.actions
-                                        }
-                                      >
-                                        操作
-                                      </TableColumn>
-                                    </TableHeader>
-                                    <TableBody
-                                      emptyContent="暂无规则配置"
-                                      items={tunnel.items}
-                                    >
-                                      {(forward) => (
-                                        <SortableTableRow
-                                          copyToClipboard={copyToClipboard}
-                                          formatFlow={formatFlow}
-                                          formatInAddress={formatInAddress}
-                                          formatRemoteAddress={
-                                            formatRemoteAddress
-                                          }
-                                          forward={forward}
-                                          getStrategyDisplay={
-                                            getStrategyDisplay
-                                          }
-                                          handleDelete={handleDelete}
-                                          handleDiagnose={handleDiagnose}
-                                          handleEdit={handleEdit}
-                                          handleResetFlow={handleResetFlow}
-                                          handleServiceToggle={
-                                            handleServiceToggle
-                                          }
-                                          health={healthByID.get(forward.id)}
-                                          hasMultipleAddresses={
-                                            hasMultipleAddresses
-                                          }
-                                          selectMode={selectMode}
-                                          selectedIds={selectedIds}
-                                          showAddressModal={showAddressModal}
-                                          toggleSelect={toggleSelect}
-                                        />
-                                      )}
-                                    </TableBody>
-                                  </Table>
-                                </SortableContext>
-                              </DndContext>
-                            </SortableTunnelGroupContainer>
-                          );
-                        })}
-                      </SortableContext>
-                    </DndContext>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <Card className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
-            <CardBody className="text-center py-20 flex flex-col items-center justify-center min-h-[240px]">
-              <h3 className="text-xl font-medium text-foreground tracking-tight mb-2">
-                暂无规则配置
-              </h3>
-              <p className="text-default-500 text-sm max-w-xs mx-auto leading-relaxed">
-                还没有创建任何规则配置，点击上方按钮开始创建
-              </p>
-            </CardBody>
-          </Card>
-        )
-      ) : sortedForwards.length > 0 ? (
+      {sortedForwards.length > 0 ? (
         <div className="space-y-5">
           {groupedForwards.map((group) => {
             const isSelfGroup =
@@ -4978,12 +3765,12 @@ export default function ForwardPage() {
             );
 
             return (
-              <div
-                key={`direct-group-${group.userId}-${group.userName}`}
+              <section
+                key={`unified-group-${group.userId}-${group.userName}`}
                 className="space-y-3"
               >
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-foreground">
                       {group.userName}
                     </span>
@@ -4994,25 +3781,25 @@ export default function ForwardPage() {
                     )}
                   </div>
                   <span className="text-xs text-default-600">
-                    {groupForwardCount} 条规则
+                    {groupForwardCount} 条业务
                   </span>
                 </div>
 
-                <div className="space-y-4">
-                  <DndContext
-                    collisionDetection={pointerWithin}
-                    sensors={sensors}
-                    onDragEnd={handleDragEnd}
+                <DndContext
+                  collisionDetection={pointerWithin}
+                  sensors={sensors}
+                  onDragEnd={handleDragEnd}
+                >
+                  <SortableContext
+                    items={group.tunnels.map((tunnel) =>
+                      buildTunnelGroupSortableId(
+                        group.userId,
+                        tunnel.tunnelKey,
+                      ),
+                    )}
+                    strategy={verticalListSortingStrategy}
                   >
-                    <SortableContext
-                      items={group.tunnels.map((tunnel) =>
-                        buildTunnelGroupSortableId(
-                          group.userId,
-                          tunnel.tunnelKey,
-                        ),
-                      )}
-                      strategy={verticalListSortingStrategy}
-                    >
+                    <div className="space-y-4">
                       {group.tunnels.map((tunnel) => {
                         const tunnelSortableForwardIds = tunnel.items
                           .map((item) => item.id)
@@ -5027,15 +3814,20 @@ export default function ForwardPage() {
                         const pageGroup = forwardGroupByTunnelId.get(
                           tunnel.tunnelId,
                         );
+                        const tunnelDetails = allTunnels.find(
+                          (item) => item.id === tunnel.tunnelId,
+                        );
 
                         return (
                           <SortableTunnelGroupContainer
-                            key={`direct-group-${group.userId}-${tunnel.tunnelKey}`}
-                            bodyClassName="p-3"
+                            key={`unified-${group.userId}-${tunnel.tunnelKey}`}
+                            bodyClassName=""
                             collapsed={collapsed}
                             groupUserId={group.userId}
+                            pageGroup={pageGroup}
                             tunnel={tunnel}
-                            wrapperClassName="rounded-xl border border-divider bg-white/5 dark:bg-black/5 space-y-3"
+                            tunnelDetails={tunnelDetails}
+                            wrapperClassName=""
                             onAddBusiness={() =>
                               handleAdd(tunnel.tunnelId, pageGroup?.id)
                             }
@@ -5056,50 +3848,50 @@ export default function ForwardPage() {
                               )
                             }
                           >
-                            <DndContext
-                              collisionDetection={pointerWithin}
-                              sensors={sensors}
-                              onDragEnd={handleDragEnd}
-                              onDragStart={() => {}}
-                            >
-                              <SortableContext
-                                items={tunnelSortableForwardIds}
-                                strategy={rectSortingStrategy}
+                            <ForwardBusinessList emptyText="当前路径还没有业务">
+                              <DndContext
+                                collisionDetection={pointerWithin}
+                                sensors={sensors}
+                                onDragEnd={handleDragEnd}
                               >
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                                  {tunnel.items.map((forward) =>
-                                    forward && forward.id ? (
-                                      <SortableForwardCard
-                                        key={forward.id}
-                                        forward={forward}
-                                        renderCard={renderForwardCard}
-                                      />
-                                    ) : null,
-                                  )}
-                                </div>
-                              </SortableContext>
-                            </DndContext>
+                                <SortableContext
+                                  items={tunnelSortableForwardIds}
+                                  strategy={verticalListSortingStrategy}
+                                >
+                                  {tunnel.items.map((forward) => (
+                                    <SortableForwardBusinessRow
+                                      key={forward.id}
+                                      formatInAddress={formatInAddress}
+                                      formatRemoteAddress={formatRemoteAddress}
+                                      forward={forward}
+                                      handleDelete={handleDelete}
+                                      handleDiagnose={handleDiagnose}
+                                      handleEdit={handleEdit}
+                                      handleResetFlow={handleResetFlow}
+                                      handleServiceToggle={handleServiceToggle}
+                                      health={healthByID.get(forward.id)}
+                                      selectedIds={selectedIds}
+                                      showAddressModal={showAddressModal}
+                                      toggleSelect={toggleSelect}
+                                    />
+                                  ))}
+                                </SortableContext>
+                              </DndContext>
+                            </ForwardBusinessList>
                           </SortableTunnelGroupContainer>
                         );
                       })}
-                    </SortableContext>
-                  </DndContext>
-                </div>
-              </div>
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              </section>
             );
           })}
         </div>
       ) : (
-        <Card>
-          <CardBody className="text-center py-20 flex flex-col items-center justify-center min-h-[240px]">
-            <h3 className="text-xl font-medium text-foreground tracking-tight mb-2">
-              暂无规则配置
-            </h3>
-            <p className="text-default-500 text-sm max-w-xs mx-auto leading-relaxed">
-              还没有创建任何规则配置，点击上方按钮开始创建
-            </p>
-          </CardBody>
-        </Card>
+        <div className="py-16 text-center text-sm text-default-500">
+          暂无隧道转发业务
+        </div>
       )}
 
       <Modal

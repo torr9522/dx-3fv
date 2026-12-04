@@ -43,7 +43,7 @@ import {
 } from "@/components/diagnosis-result-view";
 import { PageLoadingState } from "@/components/page-state";
 import {
-  ForwardBusinessCardLayout,
+  ForwardBusinessRow,
   ForwardBusinessList,
   ForwardGroupContainer,
   ForwardPageToolbar,
@@ -614,9 +614,80 @@ export default function MultiportPage() {
                         const runtimeStatus = getRuntimeStatusDisplay(
                           route.observedState,
                         );
+
                         return (
-                          <ForwardBusinessCardLayout
+                          <ForwardBusinessRow
                             key={route.id}
+                            actions={
+                              <>
+                                <Button
+                                  isIconOnly
+                                  isDisabled={route.observedState !== "active"}
+                                  title="编辑业务"
+                                  variant="flat"
+                                  onPress={() => openEditRoute(route)}
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </Button>
+                                <Button
+                                  isIconOnly
+                                  isDisabled={route.observedState !== "active"}
+                                  isLoading={busyRouteId === route.id}
+                                  title="链路探测"
+                                  variant="flat"
+                                  onPress={() => openDiagnosis(route)}
+                                >
+                                  <Activity className="w-4 h-4" />
+                                </Button>
+                                {route.desiredState === "paused" ? (
+                                  <Button
+                                    isIconOnly
+                                    color="success"
+                                    isLoading={busyRouteId === route.id}
+                                    title="恢复"
+                                    variant="flat"
+                                    onPress={() =>
+                                      void mutateRoute(route, "resume")
+                                    }
+                                  >
+                                    <CirclePlay className="w-4 h-4" />
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    isIconOnly
+                                    color="warning"
+                                    isLoading={busyRouteId === route.id}
+                                    title="暂停"
+                                    variant="flat"
+                                    onPress={() =>
+                                      void mutateRoute(route, "pause")
+                                    }
+                                  >
+                                    <CirclePause className="w-4 h-4" />
+                                  </Button>
+                                )}
+                                <Button
+                                  isIconOnly
+                                  isLoading={busyRouteId === route.id}
+                                  title="重新收敛"
+                                  variant="flat"
+                                  onPress={() =>
+                                    void mutateRoute(route, "reconcile")
+                                  }
+                                >
+                                  <RotateCw className="w-4 h-4" />
+                                </Button>
+                                <Button
+                                  isIconOnly
+                                  color="danger"
+                                  title="删除"
+                                  variant="flat"
+                                  onPress={() => setDeleteRoute(route)}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </Button>
+                              </>
+                            }
                             identity={
                               <div className="min-w-0">
                                 <div className="font-medium break-words">
@@ -703,76 +774,6 @@ export default function MultiportPage() {
                                   />
                                 </div>
                               </div>
-                            }
-                            actions={
-                              <>
-                                <Button
-                                  isIconOnly
-                                  isDisabled={route.observedState !== "active"}
-                                  title="编辑业务"
-                                  variant="flat"
-                                  onPress={() => openEditRoute(route)}
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </Button>
-                                <Button
-                                  isIconOnly
-                                  isDisabled={route.observedState !== "active"}
-                                  isLoading={busyRouteId === route.id}
-                                  title="链路探测"
-                                  variant="flat"
-                                  onPress={() => openDiagnosis(route)}
-                                >
-                                  <Activity className="w-4 h-4" />
-                                </Button>
-                                {route.desiredState === "paused" ? (
-                                  <Button
-                                    isIconOnly
-                                    color="success"
-                                    isLoading={busyRouteId === route.id}
-                                    title="恢复"
-                                    variant="flat"
-                                    onPress={() =>
-                                      void mutateRoute(route, "resume")
-                                    }
-                                  >
-                                    <CirclePlay className="w-4 h-4" />
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    isIconOnly
-                                    color="warning"
-                                    isLoading={busyRouteId === route.id}
-                                    title="暂停"
-                                    variant="flat"
-                                    onPress={() =>
-                                      void mutateRoute(route, "pause")
-                                    }
-                                  >
-                                    <CirclePause className="w-4 h-4" />
-                                  </Button>
-                                )}
-                                <Button
-                                  isIconOnly
-                                  isLoading={busyRouteId === route.id}
-                                  title="重新收敛"
-                                  variant="flat"
-                                  onPress={() =>
-                                    void mutateRoute(route, "reconcile")
-                                  }
-                                >
-                                  <RotateCw className="w-4 h-4" />
-                                </Button>
-                                <Button
-                                  isIconOnly
-                                  color="danger"
-                                  title="删除"
-                                  variant="flat"
-                                  onPress={() => setDeleteRoute(route)}
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </Button>
-                              </>
                             }
                           />
                         );

@@ -23,7 +23,7 @@ export function ForwardPageToolbar({
   busy?: boolean;
   onRefresh: () => void;
   onAddBusiness: () => void;
-  onAddPath: () => void;
+  onAddPath?: () => void;
 }) {
   return (
     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -52,14 +52,16 @@ export function ForwardPageToolbar({
         >
           新增业务
         </Button>
-        <Button
-          color="primary"
-          startContent={<Plus className="h-4 w-4" />}
-          variant="flat"
-          onPress={onAddPath}
-        >
-          新增路径
-        </Button>
+        {onAddPath && (
+          <Button
+            color="primary"
+            startContent={<Plus className="h-4 w-4" />}
+            variant="flat"
+            onPress={onAddPath}
+          >
+            新增路径
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -183,7 +185,7 @@ export function ForwardBusinessList({
   );
 }
 
-export function ForwardBusinessCardLayout({
+export function ForwardBusinessRow({
   identity,
   route,
   traffic,

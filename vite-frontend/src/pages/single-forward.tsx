@@ -42,7 +42,7 @@ import {
 } from "@/components/diagnosis-result-view";
 import { PageLoadingState } from "@/components/page-state";
 import {
-  ForwardBusinessCardLayout,
+  ForwardBusinessRow,
   ForwardBusinessList,
   ForwardGroupContainer,
   ForwardPageToolbar,
@@ -230,6 +230,7 @@ export default function SingleForwardPage() {
     const group = groups.find(
       (candidate) => candidate.entryNodeId === item.entryNodeId,
     );
+
     setGroupScopeId(null);
     setForm({
       id: item.id,
@@ -322,6 +323,7 @@ export default function SingleForwardPage() {
   const submitGroup = async () => {
     if (!groupForm.name.trim() || (!groupForm.id && !groupForm.entryNodeId)) {
       toast.error("请填写分组名称并选择前置入口");
+
       return;
     }
     setGroupSaving(true);
@@ -336,6 +338,7 @@ export default function SingleForwardPage() {
     setGroupSaving(false);
     if (result.code !== 0) {
       toast.error(result.msg || "保存路径失败");
+
       return;
     }
     toast.success(groupForm.id ? "路径名称已更新" : "路径已创建");
@@ -351,6 +354,7 @@ export default function SingleForwardPage() {
     setGroupSaving(false);
     if (result.code !== 0) {
       toast.error(result.msg || "删除路径失败");
+
       return;
     }
     toast.success("路径已删除");
@@ -366,8 +370,10 @@ export default function SingleForwardPage() {
       const group = groups.find(
         (candidate) => candidate.entryNodeId === item.entryNodeId,
       );
+
       if (group) result.get(group.id)?.push(item);
     }
+
     return result;
   }, [groups, items]);
 
@@ -470,7 +476,7 @@ export default function SingleForwardPage() {
                   description={`前置入口：${group.entryNodeName || `Node #${group.entryNodeId}`}`}
                   name={group.name}
                   statusColor={group.status === 1 ? "success" : "default"}
-                  statusText={group.status === 1 ? "节点在线" : "节点离线"}
+                  statusText={group.status === 1 ? "路径已启用" : "路径已停用"}
                   onAddBusiness={() => openCreate(group)}
                   onDelete={() => setDeleteGroup(group)}
                   onEdit={() => openEditGroup(group)}
@@ -489,7 +495,7 @@ export default function SingleForwardPage() {
                           );
 
                           return (
-                            <ForwardBusinessCardLayout
+                            <ForwardBusinessRow
                               key={item.id}
                               actions={
                                 <>
