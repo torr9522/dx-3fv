@@ -58,3 +58,4 @@ Latest release-preparation issues:
 - `DX3FV-0081-agent-liveness.md`
 - `DX3FV-0082-forward-groups-ui.md`
 - `DX3FV-0083-traffic-reset-semantics.md`
+- `DX3FV-0084-tcp-only-auto-health.md`

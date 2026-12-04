@@ -180,14 +180,14 @@ func (h *Handler) activeIXRouteResource(routeID int64) (*model.IXPortResource, e
 }
 
 func (h *Handler) runIXRouteDiagnosis(routeID int64, payloadEcho bool) (*ixRouteDiagnosisResult, error) {
-	return h.executeIXRouteDiagnosis(routeID, payloadEcho, true)
+	return h.executeIXRouteDiagnosis(routeID, payloadEcho, true, false)
 }
 
 // executeIXRouteDiagnosis reuses the same Agent-side segmented probes for both
 // manual diagnosis and automatic health checks. Automatic checks persist their
 // compact latest snapshot in business_health instead of appending one manual
 // diagnosis history row every minute.
-func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHistory bool) (*ixRouteDiagnosisResult, error) {
+func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHistory, automaticTCPOnly bool) (*ixRouteDiagnosisResult, error) {
 	route, err := h.repo.GetIXRoute(routeID)
 	if err != nil || route == nil {
 		return nil, errors.New("多端口业务不存在")
@@ -229,6 +229,9 @@ func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHis
 	started := time.Now().UnixMilli()
 	result := &ixRouteDiagnosisResult{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: payloadEcho, StartedTime: started}
 	protocols, _ := ixRouteProtocols(route.ProtocolMode)
+	if automaticTCPOnly {
+		protocols = []string{"tcp"}
+	}
 	nonceBytes := make([]byte, 24)
 	if _, err := crand.Read(nonceBytes); err != nil {
 		return nil, err

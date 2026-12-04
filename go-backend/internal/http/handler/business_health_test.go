@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -58,14 +59,148 @@ func TestBuildBusinessHealthSnapshotKeepsUDPUnverifiedDistinct(t *testing.T) {
 	}
 }
 
-func TestObservationFromForwardDiagnosisReturnsPartialForTCPPassUDPUnverified(t *testing.T) {
+func TestObservationFromForwardDiagnosisUsesTCPPassWhenUDPIsUnverified(t *testing.T) {
 	payload := map[string]interface{}{"results": []map[string]interface{}{
-		{"status": "PASS", "success": true, "averageTime": 10.0},
-		{"status": "UNVERIFIED", "success": false},
+		{"protocol": "tcp", "status": "PASS", "success": true, "averageTime": 10.0},
+		{"protocol": "udp", "status": "UNVERIFIED", "success": false},
 	}}
 	observation := observationFromForwardDiagnosis(payload)
-	if observation.result != "partial" {
+	if observation.result != "pass" {
 		t.Fatalf("result = %q", observation.result)
+	}
+}
+
+func TestObservationFromForwardDiagnosisIgnoresUDPFailure(t *testing.T) {
+	payload := map[string]interface{}{"results": []map[string]interface{}{
+		{"protocol": "tcp", "status": "PASS", "success": true, "averageTime": 7.0},
+		{"protocol": "udp", "status": "FAIL", "success": false, "message": "UDP timeout"},
+	}}
+	observation := observationFromForwardDiagnosis(payload)
+	if observation.result != "pass" || observation.latencyMS != 7 {
+		t.Fatalf("observation = %#v", observation)
+	}
+}
+
+func TestObservationFromForwardDiagnosisDoesNotInventTCPResult(t *testing.T) {
+	payload := map[string]interface{}{"results": []map[string]interface{}{
+		{"protocol": "udp", "status": "PASS", "success": true, "averageTime": 7.0},
+	}}
+	observation := observationFromForwardDiagnosis(payload)
+	if observation.result != "unverified" || observation.failureReason != "TCP 全链路未返回可验证结果" {
+		t.Fatalf("observation = %#v", observation)
+	}
+}
+
+func TestObservationFromForwardDiagnosisKeepsUnverifiedTCPLegUnverified(t *testing.T) {
+	payload := map[string]interface{}{"results": []map[string]interface{}{
+		{"protocol": "tcp", "status": "PASS", "success": true, "averageTime": 7.0},
+		{"protocol": "tcp", "status": "UNVERIFIED", "success": false},
+	}}
+	observation := observationFromForwardDiagnosis(payload)
+	if observation.result != "unverified" || observation.failureReason != "TCP 全链路未返回可验证结果" {
+		t.Fatalf("observation = %#v", observation)
+	}
+}
+
+func TestObservationFromIXDiagnosisUsesOnlyTCPLegs(t *testing.T) {
+	result := &ixRouteDiagnosisResult{Legs: []ixRouteProbeLeg{
+		{Protocol: "tcp", Leg: "gz_to_ix", Status: ixProbePass, LatencyMS: 4},
+		{Protocol: "tcp", Leg: "ix_to_landing", Status: ixProbePass, LatencyMS: 8},
+		{Protocol: "udp", Leg: "end_to_end", Status: ixProbeFail, Error: "UDP timeout"},
+	}}
+	observation := observationFromIXDiagnosis(result)
+	if observation.result != "pass" || observation.latencyMS != 6 {
+		t.Fatalf("observation = %#v", observation)
+	}
+}
+
+func TestAutomaticBusinessProbeLeavesUDPOnlyUnverifiedWithoutCommands(t *testing.T) {
+	agent := newCleanupAgent(t)
+	observation := agent.h.probeBusinessHealth(t.Context(), businessHealthTarget{
+		businessType: businessHealthTypeForward,
+		businessID:   93,
+		forward: &model.ForwardRecord{
+			ID: 93, Name: "udp-only", Protocol: "udp", Status: 1,
+		},
+	})
+	if observation.result != "unverified" || observation.failureReason != "TCP 不适用/未检测" {
+		t.Fatalf("observation = %#v", observation)
+	}
+	if len(agent.commandsOfType("TcpPing")) != 0 || len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
+		t.Fatal("UDP-only automatic health must not dispatch network probes")
+	}
+}
+
+func TestAutomaticIXRouteProbeDispatchesOnlyTCP(t *testing.T) {
+	agent, profile := setupIXRouteControlPlane(t)
+	route := createIXRouteThroughHandler(t, agent, profile.ID, "automatic-tcp-only", 24001, 38001)
+	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+		if command.Type == "TcpPing" {
+			return map[string]interface{}{"success": true, "averageTime": 5.0, "packetLoss": 0.0}
+		}
+		return nil
+	}
+
+	observation := agent.h.probeBusinessHealth(t.Context(), businessHealthTarget{
+		businessType: businessHealthTypeIXRoute,
+		businessID:   route.ID,
+		ixRoute:      route,
+	})
+	if observation.result != "pass" {
+		t.Fatalf("observation = %#v", observation)
+	}
+	if got := len(agent.commandsOfType("TcpPing")); got != 3 {
+		t.Fatalf("TCP commands = %d, want 3 full-chain legs", got)
+	}
+	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
+		t.Fatal("automatic IX route health dispatched UDP/Echo work")
+	}
+}
+
+func TestAutomaticTunnelProbeSkipsUDPTransportProbeAndUsesTCPBusinessPath(t *testing.T) {
+	agent, _ := setupIXRouteControlPlane(t)
+	now := time.Now().UnixMilli()
+	tunnel := model.Tunnel{ID: 94, Name: "quic-relay", Type: 2, Protocol: "quic", Flow: 1, TrafficRatio: 1, Status: 1, CreatedTime: now, UpdatedTime: now}
+	if err := agent.h.repo.DB().Create(&tunnel).Error; err != nil {
+		t.Fatal(err)
+	}
+	chains := []model.ChainTunnel{
+		{TunnelID: tunnel.ID, ChainType: "1", NodeID: 1, Protocol: sql.NullString{String: "quic", Valid: true}},
+		{TunnelID: tunnel.ID, ChainType: "3", NodeID: 2, Port: sql.NullInt64{Int64: 38001, Valid: true}, Protocol: sql.NullString{String: "quic", Valid: true}},
+	}
+	if err := agent.h.repo.DB().Create(&chains).Error; err != nil {
+		t.Fatal(err)
+	}
+	forward := model.Forward{ID: 94, UserID: 1, UserName: "admin_user", Name: "tcp-over-quic", TunnelID: tunnel.ID, Protocol: "tcp", RemoteAddr: "127.0.0.1:8080", Strategy: "fifo", Status: 1, CreatedTime: now, UpdatedTime: now}
+	if err := agent.h.repo.DB().Create(&forward).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.h.repo.DB().Create(&model.ForwardPort{ForwardID: forward.ID, NodeID: 1, Port: 39094}).Error; err != nil {
+		t.Fatal(err)
+	}
+	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+		if command.Type == "TcpPing" {
+			return map[string]interface{}{"success": true, "averageTime": 4.0, "packetLoss": 0.0}
+		}
+		return nil
+	}
+
+	observation := agent.h.probeBusinessHealth(t.Context(), businessHealthTarget{
+		businessType: businessHealthTypeForward,
+		businessID:   forward.ID,
+		forward: &model.ForwardRecord{
+			ID: forward.ID, Name: forward.Name, TunnelID: forward.TunnelID,
+			Protocol: forward.Protocol, RemoteAddr: forward.RemoteAddr, Status: forward.Status,
+		},
+	})
+	if observation.result != "pass" {
+		t.Fatalf("observation = %#v", observation)
+	}
+	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
+		t.Fatal("automatic tunnel health dispatched UDP/Echo work")
+	}
+	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
+		t.Fatalf("TCP commands = %d, want landing segment plus actual business entry", got)
 	}
 }
 

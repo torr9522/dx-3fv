@@ -99,7 +99,7 @@ export const getLeaseStatusDisplay = (status: unknown): StatusDisplay => {
   }
 };
 
-export const getHealthStatusDisplay = (status: unknown, failureStreak = 0, successStreak = 0): StatusDisplay => {
+export const getHealthStatusDisplay = (status: unknown, failureStreak = 0, successStreak = 0, failureReason = ""): StatusDisplay => {
   switch (String(status ?? "").trim().toLowerCase()) {
     case "healthy":
       return { text: "正常", color: "success" };
@@ -112,6 +112,9 @@ export const getHealthStatusDisplay = (status: unknown, failureStreak = 0, succe
     case "partial":
       return { text: "部分验证", color: "warning" };
     case "unverified":
+      if (failureReason.includes("TCP 不适用")) {
+        return { text: "TCP 不适用/未检测", color: "default" };
+      }
       return { text: "未验证", color: "warning" };
     case "checking":
       return { text: "检测中", color: "primary" };

@@ -221,7 +221,13 @@ func (h *Handler) checkBusinessHealthTarget(parent context.Context, target busin
 
 func (h *Handler) probeBusinessHealth(ctx context.Context, target businessHealthTarget) businessProbeObservation {
 	if target.forward != nil {
-		payload, err := h.diagnoseForwardRuntime(ctx, target.forward)
+		if !forwardSupportsTCP(target.forward.Protocol) {
+			return tcpNotApplicableObservation(map[string]interface{}{
+				"forwardName": target.forward.Name,
+				"protocol":    target.forward.Protocol,
+			})
+		}
+		payload, err := h.diagnoseForwardRuntimeForAutomaticHealth(ctx, target.forward)
 		if err != nil {
 			return failedBusinessObservation("runtime", err, nil)
 		}
@@ -229,13 +235,104 @@ func (h *Handler) probeBusinessHealth(ctx context.Context, target businessHealth
 		return observationFromForwardDiagnosis(payload)
 	}
 	if target.ixRoute != nil {
-		result, err := h.executeIXRouteDiagnosis(target.businessID, false, false)
+		if !ixRouteSupportsTCP(target.ixRoute.ProtocolMode) {
+			return tcpNotApplicableObservation(map[string]interface{}{
+				"routeId":      target.ixRoute.ID,
+				"protocolMode": target.ixRoute.ProtocolMode,
+			})
+		}
+		result, err := h.executeIXRouteDiagnosis(target.businessID, false, false, true)
 		if err != nil {
 			return failedBusinessObservation("runtime", err, nil)
 		}
 		return observationFromIXDiagnosis(result)
 	}
 	return failedBusinessObservation("runtime", errors.New("业务类型不支持自动检测"), nil)
+}
+
+func forwardSupportsTCP(protocol string) bool {
+	for _, item := range forwardRuntimeProtocols(protocol) {
+		if item == "tcp" {
+			return true
+		}
+	}
+	return false
+}
+
+func ixRouteSupportsTCP(protocolMode string) bool {
+	protocols, err := ixRouteProtocols(protocolMode)
+	if err != nil {
+		return false
+	}
+	for _, protocol := range protocols {
+		if protocol == "tcp" {
+			return true
+		}
+	}
+	return false
+}
+
+func tcpNotApplicableObservation(details interface{}) businessProbeObservation {
+	return businessProbeObservation{
+		result:        "unverified",
+		details:       details,
+		failureReason: "TCP 不适用/未检测",
+	}
+}
+
+// diagnoseForwardRuntimeForAutomaticHealth keeps manual diagnosis unchanged
+// while ensuring the scheduler never dispatches UDP Ping/Echo commands. TCP
+// business entry probes are appended separately and exercise the configured
+// forwarding data path.
+func (h *Handler) diagnoseForwardRuntimeForAutomaticHealth(ctx context.Context, forward *model.ForwardRecord) (map[string]interface{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if forward != nil && forward.TunnelID <= 0 {
+		return h.diagnoseDirectForwardRuntime(ctx, forward)
+	}
+	if payload, handled, err := h.diagnoseNftablesForwardRuntime(forward); handled || err != nil {
+		return payload, err
+	}
+	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
+	if err != nil {
+		return nil, err
+	}
+
+	tcpItems := make([]diagnosisWorkItem, 0, len(workItems))
+	skipped := make([]map[string]interface{}, 0)
+	for _, item := range workItems {
+		if isUDPBasedProtocol(item.protocol) {
+			skipped = append(skipped, map[string]interface{}{
+				"success": false, "status": "UNVERIFIED", "protocol": "udp",
+				"method": "not_probed", "description": item.description,
+				"message": "自动健康检测仅使用 TCP，未执行 UDP 探测",
+			})
+			continue
+		}
+		metadata := make(map[string]interface{}, len(item.metadata)+2)
+		for key, value := range item.metadata {
+			metadata[key] = value
+		}
+		metadata["protocol"] = "tcp"
+		metadata["method"] = "tcp_connect"
+		item.metadata = metadata
+		tcpItems = append(tcpItems, item)
+	}
+	results := h.runDiagnosisWorkItems(ctx, tcpItems, nil)
+	for _, item := range results {
+		if asBool(item["success"], false) {
+			item["status"] = "PASS"
+		} else {
+			item["status"] = "FAIL"
+		}
+	}
+	results = append(results, skipped...)
+	return map[string]interface{}{
+		"forwardName": forwardName,
+		"timestamp":   time.Now().UnixMilli(),
+		"results":     results,
+	}, nil
 }
 
 func (h *Handler) appendAutomaticForwardEndToEnd(ctx context.Context, forward *model.ForwardRecord, payload map[string]interface{}) {
@@ -304,6 +401,10 @@ func observationFromForwardDiagnosis(payload map[string]interface{}) businessPro
 	verified, unverified := 0, 0
 	latencyTotal := 0.0
 	for _, item := range results {
+		protocol := strings.ToLower(strings.TrimSpace(fmt.Sprint(item["protocol"])))
+		if protocol != "" && protocol != "<nil>" && protocol != "tcp" {
+			continue
+		}
 		status := strings.ToUpper(strings.TrimSpace(fmt.Sprint(item["status"])))
 		if status == "UNVERIFIED" || status == "NOT_PROBED" {
 			unverified++
@@ -325,13 +426,9 @@ func observationFromForwardDiagnosis(payload map[string]interface{}) businessPro
 	if verified > 0 {
 		observation.latencyMS = latencyTotal / float64(verified)
 	}
-	if verified == 0 && unverified > 0 {
+	if verified == 0 || unverified > 0 {
 		observation.result = "unverified"
-	} else if unverified > 0 {
-		observation.result = "partial"
-	}
-	if verified == 0 && unverified == 0 {
-		return failedBusinessObservation("runtime", errors.New("诊断没有返回检测项"), payload)
+		observation.failureReason = "TCP 全链路未返回可验证结果"
 	}
 	return observation
 }
@@ -359,6 +456,9 @@ func observationFromIXDiagnosis(result *ixRouteDiagnosisResult) businessProbeObs
 	verified, unverified := 0, 0
 	latencyTotal := 0.0
 	for _, leg := range result.Legs {
+		if !strings.EqualFold(strings.TrimSpace(leg.Protocol), "tcp") {
+			continue
+		}
 		switch leg.Status {
 		case ixProbePass:
 			verified++
@@ -375,10 +475,9 @@ func observationFromIXDiagnosis(result *ixRouteDiagnosisResult) businessProbeObs
 	if verified > 0 {
 		observation.latencyMS = latencyTotal / float64(verified)
 	}
-	if verified == 0 && unverified > 0 {
+	if verified == 0 || unverified > 0 {
 		observation.result = "unverified"
-	} else if unverified > 0 {
-		observation.result = "partial"
+		observation.failureReason = "TCP 全链路未返回可验证结果"
 	}
 	return observation
 }

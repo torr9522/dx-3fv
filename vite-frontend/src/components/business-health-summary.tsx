@@ -16,6 +16,7 @@ export function BusinessHealthSummary({ health, compact = false }: BusinessHealt
     health?.status || "waiting",
     health?.failureStreak,
     health?.successStreak,
+    health?.failureReason,
   );
   const checkedTime = health?.checkedTime
     ? new Date(health.checkedTime).toLocaleString()
