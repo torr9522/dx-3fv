@@ -36,10 +36,11 @@ type connWrap struct {
 }
 
 type nodeSession struct {
-	nodeID int64
-	secret string
-	conn   *connWrap
-	crypto *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	nodeID     int64
+	generation int64
+	secret     string
+	conn       *connWrap
+	crypto     *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
 }
 
 type adminSession struct {
@@ -81,19 +82,21 @@ type CommandResult struct {
 }
 
 type Server struct {
-	repo         *repo.Repository
-	jwtSecret    string
-	upgrader     websocket.Upgrader
-	onNodeOnline func(nodeID int64)
-	onNodeMetric func(nodeID int64, info SystemInfo)
+	repo             *repo.Repository
+	jwtSecret        string
+	upgrader         websocket.Upgrader
+	onNodeOnline     func(nodeID int64)
+	onNodeOffline    func(nodeID int64)
+	onNodeMetric     func(nodeID int64, info SystemInfo)
 	getUserAuthState func(userID int64) (*auth.UserAuthState, error)
 
-	mu      sync.RWMutex
-	admins   map[*adminSession]struct{}
-	monitors map[*monitorSession]struct{}
-	nodes    map[int64]*nodeSession
-	byConn   map[*websocket.Conn]*nodeSession
-	pending  map[string]pendingRequest
+	mu              sync.RWMutex
+	nodeLifecycleMu sync.Mutex
+	admins          map[*adminSession]struct{}
+	monitors        map[*monitorSession]struct{}
+	nodes           map[int64]*nodeSession
+	byConn          map[*websocket.Conn]*nodeSession
+	pending         map[string]pendingRequest
 }
 
 type SystemInfo struct {
@@ -118,6 +121,15 @@ func (s *Server) SetNodeOnlineHook(fn func(nodeID int64)) {
 	}
 	s.mu.Lock()
 	s.onNodeOnline = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) SetNodeOfflineHook(fn func(nodeID int64)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onNodeOffline = fn
 	s.mu.Unlock()
 }
 
@@ -275,17 +287,25 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		return
 	}
 	cw := &connWrap{conn: conn}
-	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
-	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
-	})
-	done := make(chan struct{})
-	go startKeepalive(cw, done, nil)
-
 	version := r.URL.Query().Get("version")
 	httpVal := parseIntDefault(r.URL.Query().Get("http"), 0)
 	tlsVal := parseIntDefault(r.URL.Query().Get("tls"), 0)
 	socksVal := parseIntDefault(r.URL.Query().Get("socks"), 0)
+	s.nodeLifecycleMu.Lock()
+	generation, err := s.repo.BeginNodeSession(nodeID, time.Now().UnixMilli(), version, httpVal, tlsVal, socksVal)
+	if err != nil {
+		s.nodeLifecycleMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		deadlineErr := conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		go func() { _, _ = s.repo.TouchNodeSession(nodeID, generation, time.Now().UnixMilli()) }()
+		return deadlineErr
+	})
+	done := make(chan struct{})
+	go startKeepalive(cw, done, nil)
 
 	s.mu.Lock()
 	if old, ok := s.nodes[nodeID]; ok {
@@ -297,12 +317,12 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	if strings.TrimSpace(secret) != "" {
 		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
-	ns := &nodeSession{nodeID: nodeID, secret: secret, conn: cw, crypto: nodeCrypto}
+	ns := &nodeSession{nodeID: nodeID, generation: generation, secret: secret, conn: cw, crypto: nodeCrypto}
 	s.nodes[nodeID] = ns
 	s.byConn[conn] = ns
 	s.mu.Unlock()
+	s.nodeLifecycleMu.Unlock()
 
-	_ = s.repo.UpdateNodeOnline(nodeID, 1, version, httpVal, tlsVal, socksVal)
 	s.broadcastStatus(nodeID, 1)
 
 	s.mu.RLock()
@@ -312,6 +332,8 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		go onlineHook(nodeID)
 	}
 
+	disconnectState := "offline"
+	disconnectReason := "Agent WebSocket 已断开"
 	defer func() {
 		close(done)
 		needOfflineBroadcast := false
@@ -325,8 +347,16 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		s.mu.Unlock()
 		if needOfflineBroadcast {
 			s.failPendingForNode(nodeID, "节点连接已断开")
-			_ = s.repo.UpdateNodeStatus(nodeID, 0)
-			s.broadcastStatus(nodeID, 0)
+			accepted, _ := s.repo.EndNodeSession(nodeID, generation, time.Now().UnixMilli(), disconnectState, disconnectReason)
+			if accepted {
+				s.broadcastStatus(nodeID, 0)
+				s.mu.RLock()
+				offlineHook := s.onNodeOffline
+				s.mu.RUnlock()
+				if offlineHook != nil {
+					go offlineHook(nodeID)
+				}
+			}
 		}
 		_ = conn.Close()
 	}()
@@ -334,8 +364,13 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	for {
 		_, payload, err := conn.ReadMessage()
 		if err != nil {
+			disconnectReason = err.Error()
+			if strings.Contains(strings.ToLower(disconnectReason), "timeout") {
+				disconnectState = "timeout"
+			}
 			return
 		}
+		go func() { _, _ = s.repo.TouchNodeSession(nodeID, generation, time.Now().UnixMilli()) }()
 
 		msg := decryptIfNeeded(payload, ns.crypto, secret)
 		s.tryResolvePending(nodeID, msg)

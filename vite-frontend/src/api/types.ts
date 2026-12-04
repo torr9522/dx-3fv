@@ -13,7 +13,29 @@ export interface NodeApiItem {
   renewalCycle?: "month" | "quarter" | "year" | "";
   expiryReminderDismissed?: number;
   syncError?: string;
+  liveness?: NodeLivenessApiItem;
   [key: string]: unknown;
+}
+
+export type NodeLivenessState =
+  | "online"
+  | "connecting"
+  | "timeout"
+  | "offline"
+  | "pending_registration"
+  | "error";
+
+export interface NodeLivenessApiItem {
+  nodeId: number;
+  state: NodeLivenessState;
+  generation: number;
+  lastHeartbeat: number;
+  lastOnline: number;
+  lastOffline: number;
+  lastErrorTime: number;
+  lastError: string;
+  connectedSince: number;
+  runtimeState: string;
 }
 
 export interface UserApiItem {

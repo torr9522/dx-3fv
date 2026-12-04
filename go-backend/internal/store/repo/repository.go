@@ -306,6 +306,7 @@ func autoMigrateAll(db *gorm.DB) error {
 		&model.Forward{},
 		&model.ForwardPort{},
 		&model.Node{},
+		&model.NodeLiveness{},
 		&model.NodeSSHConfig{},
 		&model.NftRuleBinding{},
 		&model.NftCounterState{},
@@ -904,6 +905,14 @@ func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
 			}
 		}
 	}
+	livenessItems, err := r.ListNodeLiveness()
+	if err != nil {
+		return nil, err
+	}
+	livenessByNodeID := make(map[int64]model.NodeLiveness, len(livenessItems))
+	for _, item := range livenessItems {
+		livenessByNodeID[item.NodeID] = item
+	}
 	items := make([]map[string]interface{}, 0, len(nodes))
 	for _, n := range nodes {
 		items = append(items, map[string]interface{}{
@@ -928,6 +937,7 @@ func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
 			"expiryReminderDismissed": n.ExpiryReminderDismissed,
 			"interfaceName":           nullableString(n.InterfaceName),
 			"sshConfig":               sshConfigByNodeID[n.ID],
+			"liveness":                livenessByNodeID[n.ID],
 		})
 	}
 	return items, nil
@@ -3139,7 +3149,7 @@ func (r *Repository) GetUserTunnelByID(id int64) (*model.UserTunnel, error) {
 
 // ─── Migration ───────────────────────────────────────────────────────
 
-const currentSchemaVersion = 12
+const currentSchemaVersion = 13
 
 var ensurePostgresIDDefaultsFn = ensurePostgresIDDefaults
 var migrateViteConfigValueColumnTypeFn = migrateViteConfigValueColumnType
@@ -3227,6 +3237,8 @@ func migrateSchema(db *gorm.DB) error {
 	// Version 8 adds static IX Path Profiles and durable multiport desired state.
 	// Version 10 persists user-triggered multiport diagnosis evidence.
 	// Version 11 adds durable, recoverable multiport edit journals.
+	// Version 13 adds automatic business-health snapshots and generation-safe
+	// Agent liveness timelines. autoMigrateAll creates both portable tables.
 
 	setSchemaVersion(db, currentSchemaVersion)
 	return nil

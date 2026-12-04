@@ -68,7 +68,9 @@ import { PageEmptyState, PageLoadingState } from "@/components/page-state";
 import {
   getConnectionStatusMeta,
   getRemoteSyncErrorMessage,
+  getRuntimeStateText,
 } from "@/pages/node/display";
+import type { NodeLivenessApiItem, NodeLivenessState } from "@/api/types";
 import {
   NodeUpgradeProgress,
   type NodeUpgradeProgressState,
@@ -126,7 +128,8 @@ interface Node {
   } | null;
   remoteUrl?: string;
   syncError?: string;
-  connectionStatus: "online" | "offline";
+  connectionStatus: NodeLivenessState;
+  liveness?: NodeLivenessApiItem;
   systemInfo?: NodeSystemInfo | null;
   copyLoading?: boolean;
   upgradeLoading?: boolean;
@@ -517,9 +520,7 @@ export default function NodePage() {
           inx: node.inx ?? 0,
           connectionStatus: node.syncError
             ? "offline"
-            : node.status === 1
-              ? "online"
-              : "offline",
+            : node.liveness?.state || (node.status === 1 ? "online" : "offline"),
           syncError: node.syncError || undefined,
           systemInfo: null,
           copyLoading: false,
@@ -2124,12 +2125,12 @@ export default function NodePage() {
                                   </h3>
                                   <div
                                     className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0
-                                      ${connectionStatusMeta.color === "success" ? "bg-emerald-500/20 text-emerald-600" : "bg-rose-500/20 text-rose-600"}
+                                      ${connectionStatusMeta.color === "success" ? "bg-emerald-500/20 text-emerald-600" : connectionStatusMeta.color === "primary" ? "bg-blue-500/20 text-blue-600" : connectionStatusMeta.color === "default" ? "bg-default-200 text-default-600" : "bg-rose-500/20 text-rose-600"}
                                     `}
                                     title={connectionStatusMeta.text}
                                   >
                                     <span
-                                      className={`h-1.5 w-1.5 rounded-full ${connectionStatusMeta.color === "success" ? "bg-emerald-500" : "bg-rose-500"}`}
+                                      className={`h-1.5 w-1.5 rounded-full ${connectionStatusMeta.color === "success" ? "bg-emerald-500" : connectionStatusMeta.color === "primary" ? "bg-blue-500" : connectionStatusMeta.color === "default" ? "bg-default-400" : "bg-rose-500"}`}
                                     />
                                     {connectionStatusMeta.text}
                                   </div>
@@ -2295,6 +2296,33 @@ export default function NodePage() {
                                     {node.version || "未知"}
                                   </span>
                                 </div>
+                                <div className="flex justify-between gap-3 text-sm">
+                                  <span className="text-default-600">最近心跳</span>
+                                  <span className="text-right text-xs">
+                                    {node.liveness?.lastHeartbeat
+                                      ? new Date(node.liveness.lastHeartbeat).toLocaleString()
+                                      : "-"}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between gap-3 text-sm">
+                                  <span className="text-default-600">最近在线</span>
+                                  <span className="text-right text-xs">
+                                    {node.liveness?.lastOnline
+                                      ? new Date(node.liveness.lastOnline).toLocaleString()
+                                      : "-"}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between gap-3 text-sm">
+                                  <span className="text-default-600">Runtime</span>
+                                  <span className="text-right text-xs">
+                                    {getRuntimeStateText(node.liveness?.runtimeState)}
+                                  </span>
+                                </div>
+                                {node.liveness?.lastError ? (
+                                  <div className="rounded-md bg-danger-50 px-2 py-1.5 text-xs text-danger break-words">
+                                    最后异常：{node.liveness.lastError}
+                                  </div>
+                                ) : null}
                                 <NodeUpgradeProgress
                                   progress={upgradeProgress[node.id]}
                                 />

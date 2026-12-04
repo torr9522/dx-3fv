@@ -101,6 +101,26 @@ type Node struct {
 
 func (Node) TableName() string { return "node" }
 
+// NodeLiveness is the durable transport timeline for one Agent identity.
+// Generation prevents a superseded WebSocket from marking a newer session
+// offline after reconnect.
+type NodeLiveness struct {
+	NodeID         int64  `gorm:"column:node_id;primaryKey" json:"nodeId"`
+	State          string `gorm:"type:varchar(20);not null;default:'connecting'" json:"state"`
+	Generation     int64  `gorm:"not null;default:0" json:"generation"`
+	LastHeartbeat  int64  `gorm:"column:last_heartbeat;not null;default:0" json:"lastHeartbeat"`
+	LastOnline     int64  `gorm:"column:last_online;not null;default:0" json:"lastOnline"`
+	LastOffline    int64  `gorm:"column:last_offline;not null;default:0" json:"lastOffline"`
+	LastErrorTime  int64  `gorm:"column:last_error_time;not null;default:0" json:"lastErrorTime"`
+	LastError      string `gorm:"column:last_error;type:text;not null;default:''" json:"lastError"`
+	ConnectedSince int64  `gorm:"column:connected_since;not null;default:0" json:"connectedSince"`
+	RuntimeState   string `gorm:"column:runtime_state;type:varchar(20);not null;default:'unverified'" json:"runtimeState"`
+	CreatedTime    int64  `gorm:"column:created_time;not null" json:"createdTime"`
+	UpdatedTime    int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
+}
+
+func (NodeLiveness) TableName() string { return "node_liveness" }
+
 type NodeSSHConfig struct {
 	ID          int64          `gorm:"primaryKey;autoIncrement"`
 	NodeID      int64          `gorm:"column:node_id;not null;uniqueIndex"`

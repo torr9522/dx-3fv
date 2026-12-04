@@ -424,3 +424,95 @@ func (h *Handler) businessHealthList(w http.ResponseWriter, r *http.Request) {
 	}
 	response.WriteJSON(w, response.OK(result))
 }
+
+func (h *Handler) businessHealthTargetsForNode(nodeID int64) ([]businessHealthTarget, error) {
+	if h == nil || h.repo == nil || nodeID <= 0 {
+		return nil, errors.New("节点无效")
+	}
+	targets := make([]businessHealthTarget, 0)
+	seenForward := map[int64]bool{}
+	forwardIDs, err := h.repo.ListActiveForwardIDsByNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	tunnelIDs, err := h.repo.ListActiveTunnelIDsByNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, tunnelID := range tunnelIDs {
+		forwards, listErr := h.repo.ListForwardsByTunnel(tunnelID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, forward := range forwards {
+			if forward.Status == 1 {
+				forwardIDs = append(forwardIDs, forward.ID)
+			}
+		}
+	}
+	for _, forwardID := range forwardIDs {
+		if forwardID <= 0 || seenForward[forwardID] {
+			continue
+		}
+		forward, getErr := h.repo.GetForwardRecord(forwardID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if forward == nil || forward.Status != 1 {
+			continue
+		}
+		seenForward[forwardID] = true
+		targets = append(targets, businessHealthTarget{businessType: businessHealthTypeForward, businessID: forwardID, forward: forward})
+	}
+	routeIDs, err := h.repo.ListIXRouteIDsByNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, routeID := range routeIDs {
+		route, getErr := h.repo.GetIXRoute(routeID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if route == nil || route.DesiredState != "active" {
+			continue
+		}
+		targets = append(targets, businessHealthTarget{businessType: businessHealthTypeIXRoute, businessID: routeID, ixRoute: route})
+	}
+	return targets, nil
+}
+
+// onNodeOffline is invoked only after the generation-safe WebSocket session
+// transition was accepted. It records one failed sample for dependent lines;
+// the normal scheduler confirms timeout on the second failed sample.
+func (h *Handler) onNodeOffline(nodeID int64) {
+	targets, err := h.businessHealthTargetsForNode(nodeID)
+	if err != nil {
+		log.Printf("node offline health propagation failed node_id=%d err=%v", nodeID, err)
+		return
+	}
+	for _, target := range targets {
+		previous, getErr := h.repo.GetBusinessHealth(target.businessType, target.businessID)
+		if getErr != nil {
+			continue
+		}
+		now := time.Now().UnixMilli()
+		observation := failedBusinessObservation("agent", fmt.Errorf("节点 %d Agent 已离线", nodeID), map[string]interface{}{"nodeId": nodeID, "state": "offline"})
+		snapshot, buildErr := buildBusinessHealthSnapshot(previous, target, observation, nextBusinessHealthGeneration(), now)
+		if buildErr == nil {
+			_, _ = h.repo.SaveBusinessHealthIfNewer(snapshot)
+		}
+	}
+}
+
+func (h *Handler) probeNodeDependentHealth(nodeID int64) {
+	targets, err := h.businessHealthTargetsForNode(nodeID)
+	if err != nil {
+		log.Printf("node recovery health lookup failed node_id=%d err=%v", nodeID, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), businessHealthTimeout*time.Duration(max(1, len(targets))))
+	defer cancel()
+	for _, target := range targets {
+		h.checkBusinessHealthTarget(ctx, target)
+	}
+}

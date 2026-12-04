@@ -18,6 +18,13 @@ func (h *Handler) StartBackgroundJobs() {
 		h.jobsMu.Unlock()
 		return
 	}
+	if !h.livenessInitialized {
+		if err := h.repo.InitializeLocalNodeLiveness(time.Now().UnixMilli()); err != nil {
+			log.Printf("node liveness startup initialization failed: %v", err)
+		} else {
+			h.livenessInitialized = true
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.jobsCancel = cancel
 	h.jobsStarted = true

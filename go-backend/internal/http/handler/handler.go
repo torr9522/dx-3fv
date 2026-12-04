@@ -53,6 +53,7 @@ type Handler struct {
 	jobsMu              sync.Mutex
 	jobsCancel          context.CancelFunc
 	jobsStarted         bool
+	livenessInitialized bool
 	jobsWG              sync.WaitGroup
 	fingerprintMu       sync.Mutex
 	licenseValidationMu sync.Mutex
@@ -133,6 +134,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 	h.healthCheck = health.NewChecker(repo, h.wsServer)
 	h.qualityProber = newTunnelQualityProber(h)
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
+	h.wsServer.SetNodeOfflineHook(h.onNodeOffline)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
 		metricInfo := metrics.SystemInfo{
 			Uptime:           info.Uptime,

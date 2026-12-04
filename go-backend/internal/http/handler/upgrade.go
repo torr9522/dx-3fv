@@ -417,9 +417,12 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	}
 	h.reconcileSharedNodeRuntime(nodeID)
 	if !h.redeployLocalNodeRuntime(nodeID) {
+		_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, "degraded", time.Now().UnixMilli())
 		h.scheduleNodeLocalRuntimeRetry(nodeID)
 	} else {
+		_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, "running", time.Now().UnixMilli())
 		h.clearNodeLocalRuntimeRetry(nodeID)
+		h.probeNodeDependentHealth(nodeID)
 	}
 }
 
