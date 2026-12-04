@@ -42,3 +42,39 @@ func TestSaveBusinessHealthIfNewerRejectsStaleGeneration(t *testing.T) {
 		t.Fatalf("stored = %#v", stored)
 	}
 }
+
+func TestSchema12UpgradeCreatesHealthAndLivenessTables(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "schema-12-health.db")
+	r, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open initial database: %v", err)
+	}
+	if err := r.DB().Migrator().DropTable(&model.BusinessHealth{}, &model.NodeLiveness{}); err != nil {
+		t.Fatalf("remove v13 tables: %v", err)
+	}
+	if err := r.DB().Exec("UPDATE schema_version SET version = 12").Error; err != nil {
+		t.Fatalf("set schema 12: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("close schema 12 database: %v", err)
+	}
+
+	upgraded, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("upgrade schema 12 database: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+	if !upgraded.DB().Migrator().HasTable(&model.BusinessHealth{}) || !upgraded.DB().Migrator().HasTable(&model.NodeLiveness{}) {
+		t.Fatal("schema 12 upgrade did not create both v13 state tables")
+	}
+	var version int
+	if err := upgraded.DB().Raw("SELECT version FROM schema_version LIMIT 1").Scan(&version).Error; err != nil {
+		t.Fatalf("read upgraded schema version: %v", err)
+	}
+	if currentSchemaVersion != 13 {
+		t.Fatalf("release schema target=%d, want 13", currentSchemaVersion)
+	}
+	if version != currentSchemaVersion {
+		t.Fatalf("schema version=%d, want %d", version, currentSchemaVersion)
+	}
+}
