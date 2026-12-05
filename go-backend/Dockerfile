@@ -20,6 +20,6 @@ COPY --from=builder /out/paneld /app/paneld
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 
-ENV SERVER_ADDR=:6365
+ENV SERVER_ADDR=0.0.0.0:6365
 EXPOSE 6365
 ENTRYPOINT ["/app/paneld"]

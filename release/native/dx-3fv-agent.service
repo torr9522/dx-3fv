@@ -11,6 +11,7 @@ ExecStart=/opt/dx-3fv-agent/current/dx-3fv-agent
 Restart=always
 RestartSec=5s
 LimitNOFILE=1048576
+RestrictAddressFamilies=AF_UNIX AF_INET
 
 [Install]
 WantedBy=multi-user.target

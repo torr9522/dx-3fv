@@ -215,7 +215,7 @@ func TestAutomaticAndManualIXDiagnosisKeepStateAndResourcesIndependent(t *testin
 		t.Fatalf("manual history rows=%d want=1", manualRows)
 	}
 	latest, err := agent.h.repo.GetLatestIXRouteDiagnosis(route.ID)
-	if err != nil || latest == nil || !latest.Diagnosis.PayloadEcho {
+	if err != nil || latest == nil || latest.Diagnosis.PayloadEcho {
 		t.Fatalf("manual evidence missing after concurrent auto check: latest=%#v err=%v", latest, err)
 	}
 	health, err := agent.h.repo.GetBusinessHealth(businessHealthTypeIXRoute, route.ID)

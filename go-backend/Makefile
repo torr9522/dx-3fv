@@ -9,4 +9,4 @@ build:
 	$(GO) build ./cmd/paneld
 
 run:
-	SERVER_ADDR=:6365 $(GO) run ./cmd/paneld
+	SERVER_ADDR=127.0.0.1:6365 $(GO) run ./cmd/paneld

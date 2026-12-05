@@ -1,8 +1,6 @@
 package handler
 
 import (
-	crand "crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -153,7 +151,7 @@ func ixLocalProbeHost(node *model.Node, protocol string) string {
 	case "", "0.0.0.0", "*":
 		return "127.0.0.1"
 	case "::":
-		return "::1"
+		return "127.0.0.1"
 	default:
 		return host
 	}
@@ -244,43 +242,17 @@ func (h *Handler) executeIXRouteDiagnosis(routeID int64, taskType ixDiagnosisTas
 	started := time.Now().UnixMilli()
 	result := &ixRouteDiagnosisResult{
 		RouteID: route.ID, TaskType: taskType, ProtocolMode: route.ProtocolMode,
-		PayloadEcho: manual, StartedTime: started,
+		PayloadEcho: false, StartedTime: started,
 	}
-	protocols, _ := ixRouteProtocols(route.ProtocolMode)
-	if !manual {
-		protocols = []string{"tcp"}
-	}
-	nonce := ""
-	if manual {
-		nonceBytes := make([]byte, 24)
-		if _, err := crand.Read(nonceBytes); err != nil {
-			return nil, err
-		}
-		nonce = "dx3fv-" + hex.EncodeToString(nonceBytes)
-	}
-	for _, protocol := range protocols {
-		if protocol == "tcp" {
-			result.Legs = append(result.Legs,
-				h.tcpConnectIXLeg(profile.EntryNodeID, "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort),
-				h.tcpConnectIXLeg(profile.IXNodeID, "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort),
-			)
-			if manual {
-				result.Legs = append(result.Legs, h.echoIXLeg(profile.EntryNodeID, "tcp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort, nonce))
-			} else {
-				result.Legs = append(result.Legs, h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort))
-			}
-			continue
-		}
-		result.Legs = append(result.Legs,
-			h.echoIXLeg(profile.EntryNodeID, "udp", "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort, nonce),
-			h.echoIXLeg(profile.IXNodeID, "udp", "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort, nonce),
-			h.echoIXLeg(profile.EntryNodeID, "udp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "udp"), route.EntryPort, nonce),
-		)
-	}
+	result.Legs = append(result.Legs,
+		h.tcpConnectIXLeg(profile.EntryNodeID, "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort),
+		h.tcpConnectIXLeg(profile.IXNodeID, "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort),
+		h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort),
+	)
 	result.OverallStatus = overallIXProbeStatus(result.Legs)
 	result.CompletedTime = time.Now().UnixMilli()
 	if manual {
-		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: true, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
+		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: false, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
 		if err := h.repo.SaveIXRouteDiagnosis(stored, result.Legs); err != nil {
 			return nil, err
 		}
@@ -302,8 +274,8 @@ func (h *Handler) ixRouteDiagnose(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "手动诊断任务类型无效"))
 		return
 	}
-	// payloadEcho is accepted for v1.0.10 client compatibility. A manual
-	// diagnosis is always a full controlled-payload task in v1.0.11.
+	// payloadEcho is accepted for older clients but no longer changes the
+	// manual policy. Manual diagnosis verifies the three configured TCP legs.
 	result, err := h.runIXRouteDiagnosis(request.ID)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))

@@ -3,6 +3,19 @@
 本文件只概括公开里程碑，逐 Issue 证据位于 `docs/issues/`，完整时间线位于
 `docs/history/development-timeline.md`。
 
+## v1.0.12
+
+- 手动多端口诊断按最终验收标准执行入口、IX 出口和完整业务入口三段 TCP
+  Connect；完整业务入口成功建连即视为端到端链路通过，不再要求 Landing 提供
+  Exact Nonce、TCP Echo 或 UDP Echo。
+- `MANUAL_DIAGNOSTIC` 与 `AUTO_HEALTH_CHECK` 继续使用独立任务类型、持久化和
+  状态机；手动结果不修改自动连续成功/失败计数，自动任务不覆盖手动历史。
+- 自动健康检测保持 60 秒周期、10 秒超时、两次失败超时、两次成功恢复和
+  TCP-only 规则不变；Schema 保持 15，Agent 协议与生产实现不变。
+- Panel、Agent/GOST Runtime 和诊断的正式默认配置收敛为 IPv4：Panel 使用 IPv4
+  loopback、DX-3FV systemd unit 禁止 `AF_INET6`，域名探测固定解析 A 记录；共享
+  Caddy 和宿主机全局 IPv6 仍由部署环境在依赖审计后管理。
+
 ## v1.0.11
 
 - 自动健康检测与手动多端口诊断改用显式独立任务类型，自动检测继续保持

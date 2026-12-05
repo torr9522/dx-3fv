@@ -21,6 +21,34 @@ func validateIPv4OnlyHost(ctx context.Context, host string) error {
 	return validateIPv4OnlyHostWithLookup(ctx, host, defaultIPv4Lookup)
 }
 
+func resolveIPv4Host(ctx context.Context, host string) (string, error) {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return "", fmt.Errorf("%q 是 IPv6 地址；当前系统默认仅支持 IPv4", host)
+		}
+		return ip.String(), nil
+	}
+	if err := validateIPv4OnlyHost(ctx, host); err != nil {
+		return "", err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, ipv4LookupTimeout)
+	defer cancel()
+	ips, err := defaultIPv4Lookup(lookupCtx, host)
+	if err != nil {
+		return "", fmt.Errorf("域名 %q 没有可用的 IPv4 A 记录", host)
+	}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String(), nil
+		}
+	}
+	return "", fmt.Errorf("域名 %q 没有可用的 IPv4 A 记录", host)
+}
+
 func validateIPv4OnlyHostWithLookup(ctx context.Context, host string, lookup ipv4LookupFunc) error {
 	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if host == "" {

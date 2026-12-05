@@ -359,7 +359,7 @@ func (h *Handler) appendAutomaticForwardEndToEnd(ctx context.Context, forward *m
 		if host == "" || host == "0.0.0.0" || host == "*" {
 			host = "127.0.0.1"
 		} else if host == "::" {
-			host = "::1"
+			host = "127.0.0.1"
 		}
 		options := diagnosisExecOptionsFromContext(ctx)
 		data, probeErr := h.tcpPingViaNode(port.NodeID, host, port.Port, options)

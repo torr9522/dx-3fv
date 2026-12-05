@@ -1714,6 +1714,10 @@ func (h *Handler) listChainNodesForTunnel(tunnelID int64) ([]chainNodeRecord, er
 }
 
 func (h *Handler) tcpPingViaNode(nodeID int64, ip string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {
+	ipv4, err := resolveIPv4Host(context.Background(), ip)
+	if err != nil {
+		return nil, err
+	}
 	if options.commandTimeout <= 0 {
 		options.commandTimeout = diagnosisCommandTimeout
 	}
@@ -1725,7 +1729,7 @@ func (h *Handler) tcpPingViaNode(nodeID int64, ip string, port int, options diag
 		pingCount = 4
 	}
 	res, err := h.sendNodeCommandWithTimeout(nodeID, "TcpPing", map[string]interface{}{
-		"ip":      ip,
+		"ip":      ipv4,
 		"port":    port,
 		"count":   pingCount,
 		"timeout": options.pingTimeoutMS,
@@ -1748,6 +1752,10 @@ func (h *Handler) tcpPingViaRemoteNode(node *nodeRecord, ip string, port int, op
 	if remoteURL == "" || remoteToken == "" {
 		return nil, errors.New("远程节点缺少共享配置")
 	}
+	ipv4, err := resolveIPv4Host(context.Background(), ip)
+	if err != nil {
+		return nil, err
+	}
 	if options.commandTimeout <= 0 {
 		options.commandTimeout = diagnosisCommandTimeout
 	}
@@ -1761,7 +1769,7 @@ func (h *Handler) tcpPingViaRemoteNode(node *nodeRecord, ip string, port int, op
 
 	fc := client.NewFederationClientWithTimeout(options.commandTimeout)
 	return fc.Diagnose(remoteURL, remoteToken, h.federationLocalDomain(), client.RuntimeDiagnoseRequest{
-		IP:       strings.TrimSpace(ip),
+		IP:       ipv4,
 		Port:     port,
 		Count:    pingCount,
 		Timeout:  options.pingTimeoutMS,

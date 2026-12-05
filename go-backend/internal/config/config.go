@@ -13,7 +13,7 @@ type Config struct {
 
 func FromEnv() Config {
 	cfg := Config{
-		Addr:        getEnv("SERVER_ADDR", ":6365"),
+		Addr:        getEnv("SERVER_ADDR", "127.0.0.1:6365"),
 		DBType:      getEnv("DB_TYPE", "sqlite"),
 		DBPath:      getEnv("DB_PATH", "/app/data/gost.db"),
 		DatabaseURL: getEnv("DATABASE_URL", ""),

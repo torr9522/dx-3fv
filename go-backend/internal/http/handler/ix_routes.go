@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -618,6 +619,14 @@ func (h *Handler) buildIXRouteRuntimes(route *model.IXRoute, profile *model.IXPa
 	if ixTargetHost == "" {
 		ixTargetHost = strings.TrimSpace(ixNode.ServerIP)
 	}
+	ixTargetHost, err = resolveIPv4Host(context.Background(), ixTargetHost)
+	if err != nil {
+		return nil, fmt.Errorf("IX IPv4 目标无效: %w", err)
+	}
+	landingHost, err := resolveIPv4Host(context.Background(), route.LandingHost)
+	if err != nil {
+		return nil, fmt.Errorf("Landing IPv4 目标无效: %w", err)
+	}
 	if ixTargetHost == "" {
 		return nil, errors.New("IX 公网地址不能为空")
 	}
@@ -631,7 +640,7 @@ func (h *Handler) buildIXRouteRuntimes(route *model.IXRoute, profile *model.IXPa
 			address string
 			target  string
 		}{
-			{role: "ix", nodeID: profile.IXNodeID, name: fmt.Sprintf("dx3fv_ix_%d_ix_%s", route.ID, protocol), address: routeListenerAddress(ixNode, ixResource, protocol), target: routeEndpoint(route.LandingHost, route.LandingPort)},
+			{role: "ix", nodeID: profile.IXNodeID, name: fmt.Sprintf("dx3fv_ix_%d_ix_%s", route.ID, protocol), address: routeListenerAddress(ixNode, ixResource, protocol), target: routeEndpoint(landingHost, route.LandingPort)},
 			{role: "entry", nodeID: profile.EntryNodeID, name: fmt.Sprintf("dx3fv_ix_%d_entry_%s", route.ID, protocol), address: routeListenerAddress(entryNode, entryResource, protocol), target: routeEndpoint(ixTargetHost, ixResource.PublicPort)},
 		} {
 			encoded, err := json.Marshal(ixRouteServiceConfig(lane.name, protocol, lane.address, lane.target))

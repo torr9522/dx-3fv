@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"go-backend/internal/store/model"
 )
 
 func TestValidateIPv4OnlyHostWithLookup(t *testing.T) {
@@ -35,6 +37,26 @@ func TestValidateIPv4OnlyHostWithLookup(t *testing.T) {
 		if host == "2001:db8::1" && !strings.Contains(err.Error(), "IPv6") {
 			t.Fatalf("expected explicit IPv6 error, got %v", err)
 		}
+	}
+}
+
+func TestResolveIPv4Host(t *testing.T) {
+	got, err := resolveIPv4Host(context.Background(), "192.0.2.44")
+	if err != nil || got != "192.0.2.44" {
+		t.Fatalf("resolve literal = %q, %v", got, err)
+	}
+	if _, err := resolveIPv4Host(context.Background(), "2001:db8::44"); err == nil {
+		t.Fatal("IPv6 literal must not be resolved for an IPv4-only probe")
+	}
+}
+
+func TestLegacyIPv6WildcardProbeUsesIPv4Loopback(t *testing.T) {
+	node := &model.Node{TCPListenAddr: "[::]", UDPListenAddr: "::"}
+	if got := ixLocalProbeHost(node, "tcp"); got != "127.0.0.1" {
+		t.Fatalf("TCP local probe host = %q", got)
+	}
+	if got := ixLocalProbeHost(node, "udp"); got != "127.0.0.1" {
+		t.Fatalf("UDP local probe host = %q", got)
 	}
 }
 
