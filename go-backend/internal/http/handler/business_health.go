@@ -241,7 +241,7 @@ func (h *Handler) probeBusinessHealth(ctx context.Context, target businessHealth
 				"protocolMode": target.ixRoute.ProtocolMode,
 			})
 		}
-		result, err := h.executeIXRouteDiagnosis(target.businessID, false, false, true)
+		result, err := h.executeIXRouteDiagnosis(target.businessID, ixDiagnosisAuto)
 		if err != nil {
 			return failedBusinessObservation("runtime", err, nil)
 		}

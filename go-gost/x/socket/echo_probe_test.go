@@ -88,3 +88,34 @@ func TestEchoProbeDoesNotTreatUDPDialAsPayloadSuccess(t *testing.T) {
 		t.Fatalf("UDP connect was misreported as payload success: %+v", result)
 	}
 }
+
+func TestEchoProbeRejectsMismatchedNonce(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		buffer := make([]byte, len("dx3fv-mismatch-0123456789"))
+		if _, readErr := io.ReadFull(conn, buffer); readErr == nil {
+			_, _ = conn.Write([]byte("dx3fv-different-012345678"))
+		}
+	}()
+	host, portText, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := net.LookupPort("tcp", portText)
+	result, err := (&WebSocketReporter{}).handleEchoProbe(map[string]interface{}{
+		"protocol": "tcp", "ip": host, "port": port,
+		"payload": "dx3fv-mismatch-0123456789", "timeout": 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Success || result.ErrorMessage != "Echo 响应与 nonce 不一致" {
+		t.Fatalf("mismatched nonce was accepted: %+v", result)
+	}
+}

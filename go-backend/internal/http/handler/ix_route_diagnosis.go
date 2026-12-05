@@ -17,11 +17,17 @@ const (
 	ixProbePass       = "PASS"
 	ixProbeFail       = "FAIL"
 	ixProbeUnverified = "UNVERIFIED"
+
+	ixDiagnosisManual ixDiagnosisTaskType = "MANUAL_DIAGNOSTIC"
+	ixDiagnosisAuto   ixDiagnosisTaskType = "AUTO_HEALTH_CHECK"
 )
 
+type ixDiagnosisTaskType string
+
 type ixRouteDiagnosisRequest struct {
-	ID          int64 `json:"id"`
-	PayloadEcho bool  `json:"payloadEcho"`
+	ID          int64               `json:"id"`
+	TaskType    ixDiagnosisTaskType `json:"taskType"`
+	PayloadEcho bool                `json:"payloadEcho"`
 }
 
 type ixRouteProbeLeg struct {
@@ -37,14 +43,15 @@ type ixRouteProbeLeg struct {
 }
 
 type ixRouteDiagnosisResult struct {
-	ID            int64             `json:"id"`
-	RouteID       int64             `json:"routeId"`
-	ProtocolMode  string            `json:"protocolMode"`
-	PayloadEcho   bool              `json:"payloadEcho"`
-	OverallStatus string            `json:"overallStatus"`
-	StartedTime   int64             `json:"startedTime"`
-	CompletedTime int64             `json:"completedTime"`
-	Legs          []ixRouteProbeLeg `json:"legs"`
+	ID            int64               `json:"id"`
+	RouteID       int64               `json:"routeId"`
+	TaskType      ixDiagnosisTaskType `json:"taskType"`
+	ProtocolMode  string              `json:"protocolMode"`
+	PayloadEcho   bool                `json:"payloadEcho"`
+	OverallStatus string              `json:"overallStatus"`
+	StartedTime   int64               `json:"startedTime"`
+	CompletedTime int64               `json:"completedTime"`
+	Legs          []ixRouteProbeLeg   `json:"legs"`
 }
 
 func numberFromCommand(data map[string]interface{}, key string) float64 {
@@ -114,11 +121,17 @@ func (h *Handler) echoIXLeg(nodeID int64, protocol, leg, from, to, host string, 
 	if boolFromCommand(res.Data, "success") {
 		item.Status = ixProbePass
 	} else {
+		probeError := stringFromCommand(res.Data, "errorMessage")
+		if strings.Contains(probeError, "nonce 不一致") || strings.Contains(strings.ToLower(probeError), "nonce mismatch") {
+			item.Status = ixProbeFail
+			item.Error = probeError
+			return item
+		}
 		// A raw nonce timeout against an arbitrary business service only proves
 		// that the target did not behave as an echo server. It does not prove
 		// that the forwarding path is down.
 		item.Status = ixProbeUnverified
-		item.Error = stringFromCommand(res.Data, "errorMessage")
+		item.Error = probeError
 		if item.Error == "" {
 			item.Error = "nonce payload did not return"
 		}
@@ -179,15 +192,17 @@ func (h *Handler) activeIXRouteResource(routeID int64) (*model.IXPortResource, e
 	return nil, errors.New("IX active NAT resource is unavailable")
 }
 
-func (h *Handler) runIXRouteDiagnosis(routeID int64, payloadEcho bool) (*ixRouteDiagnosisResult, error) {
-	return h.executeIXRouteDiagnosis(routeID, payloadEcho, true, false)
+func (h *Handler) runIXRouteDiagnosis(routeID int64) (*ixRouteDiagnosisResult, error) {
+	return h.executeIXRouteDiagnosis(routeID, ixDiagnosisManual)
 }
 
-// executeIXRouteDiagnosis reuses the same Agent-side segmented probes for both
-// manual diagnosis and automatic health checks. Automatic checks persist their
-// compact latest snapshot in business_health instead of appending one manual
-// diagnosis history row every minute.
-func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHistory, automaticTCPOnly bool) (*ixRouteDiagnosisResult, error) {
+// executeIXRouteDiagnosis shares only the low-level Agent probe transport.
+// Manual and automatic tasks retain separate policies and persistence paths.
+func (h *Handler) executeIXRouteDiagnosis(routeID int64, taskType ixDiagnosisTaskType) (*ixRouteDiagnosisResult, error) {
+	if taskType != ixDiagnosisManual && taskType != ixDiagnosisAuto {
+		return nil, errors.New("unsupported diagnosis task type")
+	}
+	manual := taskType == ixDiagnosisManual
 	route, err := h.repo.GetIXRoute(routeID)
 	if err != nil || route == nil {
 		return nil, errors.New("多端口业务不存在")
@@ -227,49 +242,45 @@ func (h *Handler) executeIXRouteDiagnosis(routeID int64, payloadEcho, persistHis
 		return nil, errors.New("IX diagnosis target is invalid")
 	}
 	started := time.Now().UnixMilli()
-	result := &ixRouteDiagnosisResult{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: payloadEcho, StartedTime: started}
+	result := &ixRouteDiagnosisResult{
+		RouteID: route.ID, TaskType: taskType, ProtocolMode: route.ProtocolMode,
+		PayloadEcho: manual, StartedTime: started,
+	}
 	protocols, _ := ixRouteProtocols(route.ProtocolMode)
-	if automaticTCPOnly {
+	if !manual {
 		protocols = []string{"tcp"}
 	}
-	nonceBytes := make([]byte, 24)
-	if _, err := crand.Read(nonceBytes); err != nil {
-		return nil, err
+	nonce := ""
+	if manual {
+		nonceBytes := make([]byte, 24)
+		if _, err := crand.Read(nonceBytes); err != nil {
+			return nil, err
+		}
+		nonce = "dx3fv-" + hex.EncodeToString(nonceBytes)
 	}
-	nonce := "dx3fv-" + hex.EncodeToString(nonceBytes)
 	for _, protocol := range protocols {
 		if protocol == "tcp" {
 			result.Legs = append(result.Legs,
 				h.tcpConnectIXLeg(profile.EntryNodeID, "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort),
 				h.tcpConnectIXLeg(profile.IXNodeID, "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort),
 			)
-			if payloadEcho {
+			if manual {
 				result.Legs = append(result.Legs, h.echoIXLeg(profile.EntryNodeID, "tcp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort, nonce))
-			} else if !persistHistory {
-				result.Legs = append(result.Legs, h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort))
 			} else {
-				result.Legs = append(result.Legs, unverifiedIXLeg("tcp", "end_to_end", entryNode.Name, "落地", "controlled_payload_required", "未启用受控 Echo，TCP Connect 不能替代端到端 payload"))
+				result.Legs = append(result.Legs, h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort))
 			}
 			continue
 		}
-		if !payloadEcho {
-			result.Legs = append(result.Legs,
-				unverifiedIXLeg("udp", "gz_to_ix", entryNode.Name, ixNode.Name, "udp_nonce_echo_required", "UDP connect 不证明 payload 可达"),
-				unverifiedIXLeg("udp", "ix_to_landing", ixNode.Name, "落地", "udp_nonce_echo_required", "UDP connect 不证明 payload 可达"),
-				unverifiedIXLeg("udp", "end_to_end", entryNode.Name, "落地", "udp_nonce_echo_required", "未启用受控 UDP Echo"),
-			)
-			continue
-		}
 		result.Legs = append(result.Legs,
-			unverifiedIXLeg("udp", "gz_to_ix", entryNode.Name, ixNode.Name, "udp_segment_echo_unavailable", "IX 业务 Listener 会继续转发到落地，无独立 UDP Echo 响应时不能分段验证"),
+			h.echoIXLeg(profile.EntryNodeID, "udp", "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort, nonce),
 			h.echoIXLeg(profile.IXNodeID, "udp", "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort, nonce),
 			h.echoIXLeg(profile.EntryNodeID, "udp", "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "udp"), route.EntryPort, nonce),
 		)
 	}
 	result.OverallStatus = overallIXProbeStatus(result.Legs)
 	result.CompletedTime = time.Now().UnixMilli()
-	if persistHistory {
-		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: payloadEcho, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
+	if manual {
+		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: true, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
 		if err := h.repo.SaveIXRouteDiagnosis(stored, result.Legs); err != nil {
 			return nil, err
 		}
@@ -287,7 +298,13 @@ func (h *Handler) ixRouteDiagnose(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "业务不能为空"))
 		return
 	}
-	result, err := h.runIXRouteDiagnosis(request.ID, request.PayloadEcho)
+	if request.TaskType != "" && request.TaskType != ixDiagnosisManual {
+		response.WriteJSON(w, response.Err(500, "手动诊断任务类型无效"))
+		return
+	}
+	// payloadEcho is accepted for v1.0.10 client compatibility. A manual
+	// diagnosis is always a full controlled-payload task in v1.0.11.
+	result, err := h.runIXRouteDiagnosis(request.ID)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return

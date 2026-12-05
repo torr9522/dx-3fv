@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
   CirclePause,
@@ -21,6 +21,7 @@ import {
   getIXPortPools,
   getIXPortResources,
   getIXRoutes,
+  getLatestIXRouteDiagnosis,
   getNodeList,
   pauseIXRoute,
   reconcileIXRoute,
@@ -59,7 +60,6 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { formatTraffic } from "@/utils/traffic";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import {
@@ -147,7 +147,7 @@ export default function MultiportPage() {
   const [diagnosis, setDiagnosis] = useState<IXRouteDiagnosisApiItem | null>(
     null,
   );
-  const [payloadEcho, setPayloadEcho] = useState(false);
+  const diagnosisLoadGeneration = useRef(0);
   const [pathForm, setPathForm] = useState(emptyPathForm);
   const [routeForm, setRouteForm] = useState(emptyRouteForm);
   const [routeScopePathId, setRouteScopePathId] = useState<number | null>(null);
@@ -520,16 +520,31 @@ export default function MultiportPage() {
     await loadAll();
   };
 
-  const openDiagnosis = (route: IXRouteApiItem) => {
+  const openDiagnosis = async (route: IXRouteApiItem) => {
+    const generation = ++diagnosisLoadGeneration.current;
+
     setDiagnosisRoute(route);
     setDiagnosis(null);
-    setPayloadEcho(false);
+    const response = await getLatestIXRouteDiagnosis(route.id);
+
+    if (
+      generation === diagnosisLoadGeneration.current &&
+      response.code === 0 &&
+      response.data
+    ) {
+      setDiagnosis({
+        ...response.data.diagnosis,
+        taskType: "MANUAL_DIAGNOSTIC",
+        legs: response.data.result,
+      });
+    }
   };
 
   const runDiagnosis = async () => {
     if (!diagnosisRoute) return;
+    diagnosisLoadGeneration.current += 1;
     setBusyRouteId(diagnosisRoute.id);
-    const response = await diagnoseIXRoute(diagnosisRoute.id, payloadEcho);
+    const response = await diagnoseIXRoute(diagnosisRoute.id);
 
     setBusyRouteId(0);
     if (response.code !== 0 || !response.data) {
@@ -635,7 +650,7 @@ export default function MultiportPage() {
                                   isLoading={busyRouteId === route.id}
                                   title="链路探测"
                                   variant="flat"
-                                  onPress={() => openDiagnosis(route)}
+                                  onPress={() => void openDiagnosis(route)}
                                 >
                                   <Activity className="w-4 h-4" />
                                 </Button>
@@ -1081,6 +1096,7 @@ export default function MultiportPage() {
         size="2xl"
         onOpenChange={(open) => {
           if (!open) {
+            diagnosisLoadGeneration.current += 1;
             setDiagnosisRoute(null);
             setDiagnosis(null);
           }
@@ -1089,16 +1105,6 @@ export default function MultiportPage() {
         <ModalContent>
           <ModalHeader>链路探测 · {diagnosisRoute?.name}</ModalHeader>
           <ModalBody className="space-y-4">
-            <div className="flex items-start justify-between gap-4 rounded-md border border-divider p-3">
-              <div className="min-w-0">
-                <div className="text-sm font-medium">受控 Echo payload</div>
-                <div className="mt-1 text-xs text-default-500">
-                  仅在落地是受控 TCP/UDP Echo 服务时启用；否则 UDP 保持
-                  UNVERIFIED
-                </div>
-              </div>
-              <Switch isSelected={payloadEcho} onValueChange={setPayloadEcho} />
-            </div>
             <DiagnosisResultView
               businessType="多端口转发"
               items={diagnosisItems}

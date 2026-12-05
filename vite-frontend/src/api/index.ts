@@ -778,12 +778,18 @@ export interface IXRouteProbeLegApiItem {
 export interface IXRouteDiagnosisApiItem {
   id: number;
   routeId: number;
+  taskType: "MANUAL_DIAGNOSTIC";
   protocolMode: IXRouteApiItem["protocolMode"];
   payloadEcho: boolean;
   overallStatus: "PASS" | "FAIL" | "UNVERIFIED";
   startedTime: number;
   completedTime: number;
   legs: IXRouteProbeLegApiItem[];
+}
+
+export interface IXRouteDiagnosisEvidenceApiItem {
+  diagnosis: Omit<IXRouteDiagnosisApiItem, "taskType" | "legs">;
+  result: IXRouteProbeLegApiItem[];
 }
 
 export const getIXPathProfiles = () =>
@@ -826,11 +832,16 @@ export const reconcileIXRoute = (id: number) =>
     { id },
     { timeout: 120_000 },
   );
-export const diagnoseIXRoute = (id: number, payloadEcho: boolean) =>
+export const diagnoseIXRoute = (id: number) =>
   Network.post<IXRouteDiagnosisApiItem>(
     "/ix-route/diagnose",
-    { id, payloadEcho },
+    { id, taskType: "MANUAL_DIAGNOSTIC" },
     { timeout: 120_000 },
+  );
+export const getLatestIXRouteDiagnosis = (id: number) =>
+  Network.get<IXRouteDiagnosisEvidenceApiItem | null>(
+    "/ix-route/diagnosis/latest",
+    { id },
   );
 
 export type BusinessHealthType = "forward" | "ix_route";
@@ -839,7 +850,15 @@ export interface BusinessHealthApiItem {
   id: number;
   businessType: BusinessHealthType;
   businessId: number;
-  status: "waiting" | "checking" | "healthy" | "degraded" | "timeout" | "recovering" | "partial" | "unverified";
+  status:
+    | "waiting"
+    | "checking"
+    | "healthy"
+    | "degraded"
+    | "timeout"
+    | "recovering"
+    | "partial"
+    | "unverified";
   details?: unknown;
   latencyMs: number;
   failureStage: string;

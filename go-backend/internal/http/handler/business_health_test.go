@@ -2,6 +2,7 @@ package handler
 
 import (
 	"database/sql"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,6 +155,78 @@ func TestAutomaticIXRouteProbeDispatchesOnlyTCP(t *testing.T) {
 	}
 	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
 		t.Fatal("automatic IX route health dispatched UDP/Echo work")
+	}
+	if result, err := agent.h.repo.GetLatestIXRouteDiagnosis(route.ID); err != nil || result != nil {
+		t.Fatalf("automatic health wrote manual history: result=%#v err=%v", result, err)
+	}
+}
+
+func TestAutomaticAndManualIXDiagnosisKeepStateAndResourcesIndependent(t *testing.T) {
+	agent, profile := setupIXRouteControlPlane(t)
+	route := createIXRouteThroughHandler(t, agent, profile.ID, "concurrent-isolation", 24001, 38001)
+	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+		switch command.Type {
+		case "TcpPing":
+			return map[string]interface{}{"success": true, "averageTime": 5.0, "packetLoss": 0.0}
+		case "EchoProbe":
+			return map[string]interface{}{"success": true, "latencyMs": 9.0}
+		default:
+			return nil
+		}
+	}
+
+	count := func(value interface{}) int64 {
+		t.Helper()
+		var total int64
+		if err := agent.h.repo.DB().Model(value).Count(&total).Error; err != nil {
+			t.Fatal(err)
+		}
+		return total
+	}
+	runtimesBefore := count(&model.IXRouteRuntime{})
+	leasesBefore := count(&model.IXPortLease{})
+
+	var wg sync.WaitGroup
+	manualErr := make(chan error, 1)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := agent.h.runIXRouteDiagnosis(route.ID)
+		manualErr <- err
+	}()
+	go func() {
+		defer wg.Done()
+		agent.h.checkBusinessHealthTarget(t.Context(), businessHealthTarget{
+			businessType: businessHealthTypeIXRoute,
+			businessID:   route.ID,
+			ixRoute:      route,
+		})
+	}()
+	wg.Wait()
+	if err := <-manualErr; err != nil {
+		t.Fatal(err)
+	}
+
+	var manualRows int64
+	if err := agent.h.repo.DB().Model(&model.IXRouteDiagnosis{}).Where("route_id = ?", route.ID).Count(&manualRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if manualRows != 1 {
+		t.Fatalf("manual history rows=%d want=1", manualRows)
+	}
+	latest, err := agent.h.repo.GetLatestIXRouteDiagnosis(route.ID)
+	if err != nil || latest == nil || !latest.Diagnosis.PayloadEcho {
+		t.Fatalf("manual evidence missing after concurrent auto check: latest=%#v err=%v", latest, err)
+	}
+	health, err := agent.h.repo.GetBusinessHealth(businessHealthTypeIXRoute, route.ID)
+	if err != nil || health == nil || health.Status != businessHealthStatusHealthy {
+		t.Fatalf("automatic health missing after concurrent manual check: health=%#v err=%v", health, err)
+	}
+	if count(&model.IXRouteRuntime{}) != runtimesBefore || count(&model.IXPortLease{}) != leasesBefore {
+		t.Fatal("diagnosis changed Runtime or Lease ownership")
+	}
+	if len(agent.commandsOfType("UdpPing")) != 0 {
+		t.Fatal("concurrent diagnosis dispatched legacy UDP dial probe")
 	}
 }
 

@@ -419,7 +419,7 @@ func TestIXRouteDiagnosisDoesNotMisreportUDPConnectAsPayloadSuccess(t *testing.T
 		}
 		return nil
 	}
-	result, err := agent.h.runIXRouteDiagnosis(route.ID, false)
+	result, err := agent.h.runIXRouteDiagnosis(route.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,13 +437,19 @@ func TestIXRouteDiagnosisDoesNotMisreportUDPConnectAsPayloadSuccess(t *testing.T
 	if len(agent.commandsOfType("UdpPing")) != 0 {
 		t.Fatal("diagnosis called legacy UdpPing even though it cannot prove payload")
 	}
+	if got := len(agent.commandsOfType("EchoProbe")); got != 4 {
+		t.Fatalf("manual diagnosis sent %d Echo probes, want 4", got)
+	}
+	if result.TaskType != ixDiagnosisManual || !result.PayloadEcho {
+		t.Fatalf("manual task policy was downgraded: %+v", result)
+	}
 	stored, err := agent.h.repo.GetLatestIXRouteDiagnosis(route.ID)
 	if err != nil || stored == nil || stored.Diagnosis.OverallStatus != ixProbeUnverified {
 		t.Fatalf("diagnosis evidence was not persisted: %+v %v", stored, err)
 	}
 }
 
-func TestIXRouteDiagnosisRecordsNonceEchoWithoutInventingUDPSegmentEvidence(t *testing.T) {
+func TestIXRouteDiagnosisRecordsNonceEchoAcrossAllUDPPaths(t *testing.T) {
 	agent, profile := setupIXRouteControlPlane(t)
 	route := createIXRouteThroughHandler(t, agent, profile.ID, "echo-diagnosis", 24001, 38001)
 	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
@@ -456,18 +462,18 @@ func TestIXRouteDiagnosisRecordsNonceEchoWithoutInventingUDPSegmentEvidence(t *t
 			return nil
 		}
 	}
-	result, err := agent.h.runIXRouteDiagnosis(route.ID, true)
+	result, err := agent.h.runIXRouteDiagnosis(route.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OverallStatus != ixProbeUnverified || len(result.Legs) != 6 {
+	if result.OverallStatus != ixProbePass || len(result.Legs) != 6 {
 		t.Fatalf("unexpected nonce diagnosis result: %+v", result)
 	}
-	if got := len(agent.commandsOfType("EchoProbe")); got != 3 {
-		t.Fatalf("sent %d payload probes, want TCP end-to-end plus two evidence-bearing UDP probes", got)
+	if got := len(agent.commandsOfType("EchoProbe")); got != 4 {
+		t.Fatalf("sent %d payload probes, want TCP end-to-end plus three UDP path probes", got)
 	}
-	if leg := result.Legs[3]; leg.Protocol != "udp" || leg.Leg != "gz_to_ix" || leg.Status != ixProbeUnverified || leg.Method != "udp_segment_echo_unavailable" {
-		t.Fatalf("UDP first segment was presented as independently measured: %+v", leg)
+	if leg := result.Legs[3]; leg.Protocol != "udp" || leg.Leg != "gz_to_ix" || leg.Status != ixProbePass || leg.Method != "udp_nonce_echo" {
+		t.Fatalf("UDP entry path did not retain nonce evidence: %+v", leg)
 	}
 }
 
@@ -484,7 +490,7 @@ func TestIXRouteDiagnosisDoesNotTreatMissingEchoAsBusinessFailure(t *testing.T) 
 			return nil
 		}
 	}
-	result, err := agent.h.runIXRouteDiagnosis(route.ID, true)
+	result, err := agent.h.runIXRouteDiagnosis(route.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +507,117 @@ func TestIXRouteDiagnosisDoesNotTreatMissingEchoAsBusinessFailure(t *testing.T) 
 	}
 }
 
+func TestIXRouteDiagnosisRejectsMismatchedNonce(t *testing.T) {
+	agent, profile := setupIXRouteControlPlane(t)
+	route := createIXRouteThroughHandler(t, agent, profile.ID, "mismatched-nonce", 24001, 38001)
+	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+		switch command.Type {
+		case "TcpPing":
+			return map[string]interface{}{"success": true, "averageTime": 8.0, "packetLoss": 0.0}
+		case "EchoProbe":
+			return map[string]interface{}{"success": false, "errorMessage": "Echo 响应与 nonce 不一致"}
+		default:
+			return nil
+		}
+	}
+	result, err := agent.h.runIXRouteDiagnosis(route.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OverallStatus != ixProbeFail {
+		t.Fatalf("nonce mismatch did not fail manual diagnosis: %+v", result)
+	}
+	for _, leg := range result.Legs {
+		if strings.Contains(leg.Method, "nonce_echo") && leg.Status != ixProbeFail {
+			t.Fatalf("nonce mismatch was not preserved as FAIL: %+v", leg)
+		}
+	}
+}
+
+func TestIXRouteDiagnosisLegacyFalseStillRunsFullManualProbe(t *testing.T) {
+	agent, profile := setupIXRouteControlPlane(t)
+	route := createIXRouteThroughHandler(t, agent, profile.ID, "legacy-manual", 24001, 38001)
+	agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+		switch command.Type {
+		case "TcpPing":
+			return map[string]interface{}{"success": true, "averageTime": 8.0, "packetLoss": 0.0}
+		case "EchoProbe":
+			return map[string]interface{}{"success": true, "latencyMs": 10.0}
+		default:
+			return nil
+		}
+	}
+	recorder := httptest.NewRecorder()
+	agent.h.ixRouteDiagnose(recorder, ixPortRequest(t, http.MethodPost, "/api/v1/ix-route/diagnose", map[string]interface{}{
+		"id": route.ID, "payloadEcho": false,
+	}, 0))
+	if code := ixPortResponseCode(t, recorder); code != 0 {
+		t.Fatalf("legacy manual request failed code=%d body=%s", code, recorder.Body.String())
+	}
+	if got := len(agent.commandsOfType("EchoProbe")); got != 4 {
+		t.Fatalf("legacy false downgraded manual probe: EchoProbe count=%d", got)
+	}
+}
+
+func TestIXRouteManualEndpointRejectsAutomaticTaskType(t *testing.T) {
+	agent, profile := setupIXRouteControlPlane(t)
+	route := createIXRouteThroughHandler(t, agent, profile.ID, "wrong-task-type", 24001, 38001)
+	before := len(agent.commandsOfType("TcpPing"))
+	recorder := httptest.NewRecorder()
+	agent.h.ixRouteDiagnose(recorder, ixPortRequest(t, http.MethodPost, "/api/v1/ix-route/diagnose", map[string]interface{}{
+		"id": route.ID, "taskType": ixDiagnosisAuto,
+	}, 0))
+	if code := ixPortResponseCode(t, recorder); code == 0 {
+		t.Fatalf("manual endpoint accepted automatic task type: %s", recorder.Body.String())
+	}
+	if got := len(agent.commandsOfType("TcpPing")); got != before {
+		t.Fatalf("invalid task dispatched probes: before=%d after=%d", before, got)
+	}
+}
+
+func TestIXRouteManualDiagnosisFollowsBusinessProtocol(t *testing.T) {
+	cases := []struct {
+		mode      string
+		tcpCount  int
+		echoCount int
+	}{
+		{mode: "tcp", tcpCount: 2, echoCount: 1},
+		{mode: "udp", tcpCount: 0, echoCount: 3},
+		{mode: "tcp_udp", tcpCount: 2, echoCount: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			agent, profile := setupIXRouteControlPlane(t)
+			route := createIXRouteThroughHandler(t, agent, profile.ID, "protocol-"+tc.mode, 24001, 38001)
+			if err := agent.h.repo.DB().Model(&model.IXRoute{}).Where("id = ?", route.ID).Update("protocol_mode", tc.mode).Error; err != nil {
+				t.Fatal(err)
+			}
+			agent.responseDataHook = func(command cleanupAgentCommand) map[string]interface{} {
+				switch command.Type {
+				case "TcpPing":
+					return map[string]interface{}{"success": true, "averageTime": 8.0, "packetLoss": 0.0}
+				case "EchoProbe":
+					return map[string]interface{}{"success": true, "latencyMs": 10.0}
+				default:
+					return nil
+				}
+			}
+			if _, err := agent.h.runIXRouteDiagnosis(route.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(agent.commandsOfType("TcpPing")); got != tc.tcpCount {
+				t.Fatalf("TcpPing count=%d want=%d", got, tc.tcpCount)
+			}
+			if got := len(agent.commandsOfType("EchoProbe")); got != tc.echoCount {
+				t.Fatalf("EchoProbe count=%d want=%d", got, tc.echoCount)
+			}
+			if len(agent.commandsOfType("UdpPing")) != 0 {
+				t.Fatal("manual diagnosis used UDP dial as payload proof")
+			}
+		})
+	}
+}
+
 func TestIXRouteDiagnosisUsesOnlyPersistedBusinessTargets(t *testing.T) {
 	agent, profile := setupIXRouteControlPlane(t)
 	route := createIXRouteThroughHandler(t, agent, profile.ID, "target-bound-diagnosis", 24001, 38001)
@@ -510,7 +627,7 @@ func TestIXRouteDiagnosisUsesOnlyPersistedBusinessTargets(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := agent.h.runIXRouteDiagnosis(route.ID, false); err != nil {
+	if _, err := agent.h.runIXRouteDiagnosis(route.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -547,7 +664,7 @@ func TestIXRouteDiagnosisFailsClosedOnMismatchedNATResource(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(agent.commandsOfType("TcpPing"))
-	if _, err := agent.h.runIXRouteDiagnosis(route.ID, false); err == nil || !strings.Contains(err.Error(), "does not match") {
+	if _, err := agent.h.runIXRouteDiagnosis(route.ID); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("mismatched resource was accepted: %v", err)
 	}
 	if got := len(agent.commandsOfType("TcpPing")); got != before {
