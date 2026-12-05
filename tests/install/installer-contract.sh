@@ -14,8 +14,8 @@ validate_password 'Strong-Password-2026!'
 ! validate_password 'short'
 [[ $(artifact_name v1.0.0-rc.3) == dx-3fv-v1.0.0-rc.3.tar.gz ]]
 [[ $(artifact_sha256 v1.0.0-rc.3) == 85d5aa4e5e68b2d286bfae08efc97a0a3e16febaa2684ff8226c95c43b59874f ]]
-[[ $DEFAULT_VERSION == v1.0.11 ]]
-[[ $INSTALLER_VERSION == 1.0.11 ]]
+[[ $DEFAULT_VERSION == v1.0.12 ]]
+[[ $INSTALLER_VERSION == 1.0.12 ]]
 [[ $(artifact_name v1.0.0-rc.4) == dx-3fv-v1.0.0-rc.4.tar.gz ]]
 [[ $(artifact_sha256 v1.0.0-rc.4) == 86493c9fac8500ef3e8d3504bc555ea14850e915f5f274012ed5f6f594406c17 ]]
 [[ $(artifact_name v1.0.0) == dx-3fv-v1.0.0.tar.gz ]]
@@ -42,6 +42,8 @@ validate_password 'Strong-Password-2026!'
 [[ $(artifact_sha256 v1.0.10) == 99b84c5515f7fbe708d2c3e4f756a4e553a47aabff22cc23fc3aea2c275d5068 ]]
 [[ $(artifact_name v1.0.11) == dx-3fv-v1.0.11.tar.gz ]]
 [[ $(artifact_sha256 v1.0.11) == b481e5a7428cfa7a586216746c2ef3b8009d89b77adb513a40e688ddd407b5fc ]]
+[[ $(artifact_name v1.0.12) == dx-3fv-v1.0.12.tar.gz ]]
+[[ $(artifact_sha256 v1.0.12) == e213b795c360930e22f1fda3175d0e2e825d57f92f66ba6f4afd8c132ccd75c5 ]]
 ! artifact_name latest
 
 archive="$repo_root/release/artifacts/$(artifact_name v1.0.0-rc.3)"
@@ -60,7 +62,7 @@ archive="$repo_root/release/artifacts/$(artifact_name v1.0.1)"
 printf '%s  %s\n' "$(artifact_sha256 v1.0.1)" "$archive" | sha256sum -c -
 tar -tzf "$archive" 'dx-3fv-v1.0.1/scripts/install-native.sh' >/dev/null
 
-for version in v1.0.2 v1.0.3 v1.0.4 v1.0.5 v1.0.6 v1.0.7 v1.0.8 v1.0.9 v1.0.10 v1.0.11; do
+for version in v1.0.2 v1.0.3 v1.0.4 v1.0.5 v1.0.6 v1.0.7 v1.0.8 v1.0.9 v1.0.10 v1.0.11 v1.0.12; do
   archive="$repo_root/release/artifacts/$(artifact_name "$version")"
   printf '%s  %s\n' "$(artifact_sha256 "$version")" "$archive" | sha256sum -c -
   tar -tzf "$archive" "dx-3fv-${version}/scripts/install-native.sh" >/dev/null

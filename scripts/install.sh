@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.0.11"
-DEFAULT_VERSION="v1.0.11"
+INSTALLER_VERSION="1.0.12"
+DEFAULT_VERSION="v1.0.12"
 REPOSITORY="torr9522/dx-3fv"
 PANEL_ADDR="127.0.0.1:17365"
 STAGING_CA="https://acme-staging-v02.api.letsencrypt.org/directory"
@@ -59,7 +59,7 @@ Environment for unattended acceptance:
   DX3FV_ADMIN_USERNAME  Required with custom mode
   DX3FV_ADMIN_PASSWORD  Required with custom mode
 
-The stable installer defaults to the fixed v1.0.11 tag; --version never
+The stable installer defaults to the fixed v1.0.12 tag; --version never
 follows latest or an unversioned development artifact.
 EOF
 }
@@ -99,6 +99,7 @@ artifact_name() {
     v1.0.9) printf 'dx-3fv-v1.0.9.tar.gz\n' ;;
     v1.0.10) printf 'dx-3fv-v1.0.10.tar.gz\n' ;;
     v1.0.11) printf 'dx-3fv-v1.0.11.tar.gz\n' ;;
+    v1.0.12) printf 'dx-3fv-v1.0.12.tar.gz\n' ;;
     *) return 1 ;;
   esac
 }
@@ -119,6 +120,7 @@ artifact_sha256() {
     v1.0.9) printf 'f1e21b3f6de1006186fc130a6aecc2aceb04a770029ae6ea2a3cd922af95a395\n' ;;
     v1.0.10) printf '99b84c5515f7fbe708d2c3e4f756a4e553a47aabff22cc23fc3aea2c275d5068\n' ;;
     v1.0.11) printf 'b481e5a7428cfa7a586216746c2ef3b8009d89b77adb513a40e688ddd407b5fc\n' ;;
+    v1.0.12) printf 'e213b795c360930e22f1fda3175d0e2e825d57f92f66ba6f4afd8c132ccd75c5\n' ;;
     *) return 1 ;;
   esac
 }
