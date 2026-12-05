@@ -1,5 +1,10 @@
 # DX-3FV
 
+> **New maintainer or GPT/Codex session:** read
+> [`CURRENT_BASELINE.md`](CURRENT_BASELINE.md) first. It is the canonical
+> current-state entry point; historical Issues and Release Notes retain their
+> original point-in-time conclusions.
+
 DX-3FV 是基于 FLVX `3.0.1-rc16` 冻结基线继续开发的原生流量转发面板。项目保留
 FLVX 的 Forward、Tunnel、Node、用户、监控、限速、共享与 Agent/GOST 能力，并
 增加面向受限 NAT/IX 资源的多端口业务、持久化端口租约、统一诊断和累计流量。
@@ -46,8 +51,8 @@ Debian 12 amd64 全新服务器可使用[一键安装器](docs/installation/one-
 bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts/install.sh)
 ```
 
-正式发布后，一键安装器默认使用固定 `v1.0.0` 原生包和 SHA256，不跟随 `main` 上的
-未发布版本。也可显式传入 `--version v1.0.0`。
+一键安装器默认使用固定 `v1.0.12` 原生包和 SHA256，不跟随 `main` 上的未发布版本。
+也可显式传入 `--version v1.0.12`。
 
 手工原生安装：
 
@@ -87,7 +92,7 @@ Agent 配置包含 Panel 地址和节点 Secret，必须以 `0600` 保存，且�
 `10.28.1`。只能从 clean worktree 上指向 HEAD 的 Annotated Tag 构建：
 
 ```bash
-./scripts/build-native-release.sh v1.0.0-rc.1 /absolute/output/directory
+./scripts/build-native-release.sh vX.Y.Z /absolute/output/directory
 ```
 
 脚本生成二进制发布包、匹配源码包、SHA256、Manifest、依赖清单、许可证清单及

@@ -1,5 +1,9 @@
 # FLVX 官方文档
 
+> DX-3FV 二次开发者和新 GPT/Codex 会话请先阅读
+> [DX-3FV Current Baseline](./current-baseline.md)。本页保留 FLVX 上游介绍，
+> 不覆盖 DX-3FV 当前基线。
+
 **FLVX** 是一个基于 [go-gost/gost](https://github.com/go-gost/gost) 和 [go-gost/x](https://github.com/go-gost/x) 开发的高性能流量转发管理系统。
 
 > 📞 **联系我们**: [Telegram群组](https://t.me/flvxpanel)
@@ -15,6 +19,7 @@
 
 ## 快速开始
 
+- [DX-3FV Current Baseline](./current-baseline.md)
 - [安装部署](./install.md)
 - [使用指南](./usage.md)
 - [PostgreSQL 数据库指南](./postgresql.md)

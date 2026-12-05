@@ -19,7 +19,10 @@ Forward records.
 - A database success response is not runtime success. Desired state, observed
   state, listeners, NAT resources, and leases are reconciled independently.
 - Test evidence and credentials stay outside Git.
-- Production systems are never accessed.
+- Production operations require explicit user authorization, a narrow declared
+  scope, evidence capture, and a verifiable rollback path. Development,
+  automated tests, and documentation maintenance must not access or modify a
+  production environment unless the task explicitly authorizes that access.
 
 ## Product boundaries
 

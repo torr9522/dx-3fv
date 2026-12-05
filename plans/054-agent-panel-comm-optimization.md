@@ -90,7 +90,7 @@ Agent 断线后以固定 5s 间隔重试（`reconnectTime = 5 * time.Second`）�
 
 ---
 
-#### [MODIFY] [websocket_reporter.go](file:///Users/sagit/Documents/github/flvx/go-gost/x/socket/websocket_reporter.go)
+#### [MODIFY] [websocket_reporter.go](../go-gost/x/socket/websocket_reporter.go)
 
 1. **指数退避重连**：将 `reconnectTime` 从固定 `5s` 改为动态退避字段，增加 `curBackoff/maxBackoff` 字段
 2. **独立 Ping 发送**：在 `handleConnection()` 中增加 WebSocket ping ticker（20s），独立于指标上报
@@ -103,7 +103,7 @@ Agent 断线后以固定 5s 间隔重试（`reconnectTime = 5 * time.Second`）�
 
 ---
 
-#### [MODIFY] [server.go](file:///Users/sagit/Documents/github/flvx/go-backend/internal/ws/server.go)
+#### [MODIFY] [server.go](../go-backend/internal/ws/server.go)
 
 1. **缓存 AES 加密器**：在 `nodeSession` 中增加 `crypto *security.AESCrypto` 字段，节点连接时初始化
 2. **`decryptIfNeeded` 接收 crypto 参数**而非 secret 字符串
@@ -130,6 +130,7 @@ Agent 断线后以固定 5s 间隔重试（`reconnectTime = 5 * time.Second`）�
 
 > [!IMPORTANT]
 > 本次改动涉及实时通信核心路径，建议在 staging 环境部署后观察至少 30 分钟：
+>
 > 1. 检查节点在面板中状态是否正常显示为在线
 > 2. 手动停止面板后观察 Agent 日志，确认重连间隔呈指数增长
 > 3. 恢复面板后确认 Agent 能自动恢复连接并恢复指标上报

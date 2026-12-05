@@ -1,5 +1,9 @@
 # 已知问题与运行边界
 
+本页描述当前证据边界，并保留已修复问题的历史验收结果。历史测试中的四 Agent、旧
+测试拓扑或 `UNVERIFIED` 只说明当时的范围，不代表 `v1.0.12` 当前生产拓扑或当前故障。
+当前版本、Schema 和诊断规则以根目录 `CURRENT_BASELINE.md` 为准。
+
 ## 前海 UDP 历史会话陈旧风险
 
 历史持续回归曾两次出现前海 UDP 业务 timeout；同一 Landing 的 QIX UDP 正常，只重启
@@ -23,7 +27,8 @@ datagram 入队竞态，并完成有针对性的 session lifecycle 修复。cana
 离线、进程重启、SQLite 错误或资源单调泄漏，但观察到 7 次 UDP 单包超时与 12 次外部
 TLS 握手失败。DX3FV-0061 已完成七场景、两轮、最高 100 并发验证，并修复并发创建时
 full Pool 穷举造成的全 Panel 阻塞；100 并发仍有 4 次外部 TLS 握手失败，容量上限未做
-破坏性探测。DX3FV-0062 已完成 Panel/SQLite/四 Agent/Runtime/部分创建删除/Lease/
+破坏性探测。DX3FV-0062 曾在当时的 Panel/SQLite/四 Agent 历史测试夹具上完成
+Runtime/部分创建删除/Lease/
 编辑回滚/共享 Relay/失败升级的可恢复故障矩阵。稳定版仍不应描述为无限负载、零丢包
 或长期无故障。实际容量取决于服务器资源、线路质量和节点数量。
 

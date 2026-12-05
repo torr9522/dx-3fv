@@ -30,5 +30,7 @@ IXPathProfile
 ## 流量与诊断
 
 GOST Service 计数 -> Agent durable outbox -> `/api/v1/flow/upload` -> Receipt 去重 ->
-Forward/IXRoute 累计值和 metrics。诊断由 Panel 编排节点命令，结果保存测试方法、证据
-级别和状态；UDP 只有 payload 响应才是 PASS。
+Forward/IXRoute 累计值和 metrics。自动健康与手动诊断由 Panel 分别编排；
+v1.0.12 的两类多端口任务都复用三段 IPv4 TCP Connect，但只有自动任务更新
+`business_health` 与 streak，手动任务只追加 `ix_route_diagnosis`。其他路径如
+声称 UDP PASS，仍只能使用真实 payload 响应证据。

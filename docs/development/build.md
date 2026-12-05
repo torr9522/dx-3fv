@@ -18,12 +18,15 @@ cd vite-frontend && pnpm install --frozen-lockfile && pnpm run build
 ## 构建
 
 ```bash
-./scripts/build-native-release.sh v1.0.0-rc.1 /absolute/output
+./scripts/build-native-release.sh vX.Y.Z /absolute/output
 ```
 
 脚本构建静态 Panel/Agent、前端，读取源码中的 Schema，生成 Manifest、Go module
 清单、脱敏 pnpm dependency tree、生产依赖许可证清单、逐文件 SHA256、二进制归档
 和同 Commit 源码归档。
+
+`vX.Y.Z` 表示当前任务已创建且指向 HEAD 的唯一 Annotated Tag。不要复用
+历史 RC 示例，也不要在未发布 `main` 上伪造版本号。
 
 ## 验证
 

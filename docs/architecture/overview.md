@@ -28,12 +28,15 @@ Runtime service、Lease/Owner、Outbox 与 Receipt。创建/编辑/删除在部�
 
 ## 诊断语义
 
-- `PASS`：指定方法获得可验证成功证据。
+- v1.0.12 的 `AUTO_HEALTH_CHECK` 和 `MANUAL_DIAGNOSTIC` 都以完整 IPv4 TCP
+  Connect 路径为本轮健康证据，但使用独立触发、持久化和状态机。
+- `PASS`：指定方法获得可验证成功证据；TCP Connect PASS 只证明建连。
 - `FAIL`：测试已执行并获得明确失败证据。
 - `UNVERIFIED`：缺少受控 Echo/Payload 响应，不能判定业务失败。
 - `NOT_PROBED`：测试未执行。
 
-分段 RTT 不能相加冒充端到端 RTT。UDP 必须由真实 payload 响应验证。
+分段 RTT 不能相加冒充端到端 RTT。v1.0.12 多端口手动诊断不要求
+UDP/Echo/Payload；若其他功能声称 UDP PASS，仍必须有真实 payload 响应证据。
 
 ## 数据与版本
 

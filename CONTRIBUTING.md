@@ -1,6 +1,6 @@
 # 参与 DX-3FV 开发
 
-DX-3FV 当前处于功能冻结期。提交前先阅读 `AGENTS.md`、
+DX-3FV 当前稳定基线见 `CURRENT_BASELINE.md`。提交前先阅读它、`AGENTS.md`、
 `docs/architecture/skill-tree.md` 和 `docs/development/workflow.md`。
 
 每个独立问题必须有一个 `docs/issues/DX3FV-NNNN-*.md`，记录证据、根因、测试、

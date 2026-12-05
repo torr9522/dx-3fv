@@ -2,7 +2,7 @@
 
 ## 前提
 
-- 64 位 Linux 与 systemd；RC 在 Debian 12 amd64 验证。
+- 64 位 Linux 与 systemd；正式原生发布基线在 Debian 12 amd64 验证。
 - root 权限、`sqlite3`、`openssl`、`curl`、`ca-certificates`、Caddy。
 - 一个指向 Panel 的域名及可签发证书的 80/443 入站路径。
 - 同版本二进制包、源码包及 SHA256 文件。

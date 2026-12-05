@@ -31,7 +31,7 @@ Admin API for FLVX. Go + net/http + GORM (SQLite/PostgreSQL).
 ## Commands
 
 ```bash
-go run ./cmd/paneld           # SERVER_ADDR defaults to :6365
+go run ./cmd/paneld           # defaults to 127.0.0.1:6365
 make build
 go test ./...                 # includes contract tests
 go test ./tests/contract/...  # contract tests only

@@ -2,6 +2,18 @@
 
 FLVX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
+## Session takeover
+
+Before changing this repository, every new Codex/agent session must read
+`CURRENT_BASELINE.md`, then the architecture and Issue documents related to the
+task. Never modify code from an old chat summary alone. Verify the current
+function, data model, API contract, Schema and version directly from the
+checked-out source and remote references.
+
+Historical Issues and Release Notes are point-in-time evidence. Do not rewrite
+them to match the current release; put current conclusions in
+`CURRENT_BASELINE.md` or a new focused Issue.
+
 ## Structure
 
 | Dir | Role | Entry |
@@ -17,7 +29,7 @@ FLVX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 ```bash
 # Backend
-(cd go-backend && go run ./cmd/paneld)        # SERVER_ADDR defaults to :6365
+(cd go-backend && go run ./cmd/paneld)        # defaults to 127.0.0.1:6365
 (cd go-backend && make build)
 (cd go-backend && go test ./...)
 
