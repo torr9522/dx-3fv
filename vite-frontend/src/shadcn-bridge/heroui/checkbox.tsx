@@ -20,6 +20,8 @@ export interface CheckboxProps
 export function Checkbox({
   children,
   className,
+  classNames,
+  id: idProp,
   isDisabled,
   isIndeterminate,
   isSelected,
@@ -28,9 +30,13 @@ export function Checkbox({
 }: CheckboxProps & {
   children?: React.ReactNode;
 }) {
+  const autoId = React.useId();
+  const checkboxId = idProp ?? autoId;
+
   const handleCheckedChange: React.ComponentProps<
     typeof BaseCheckbox
   >["onCheckedChange"] = (value: boolean | "indeterminate") => {
+    if (isDisabled) return;
     onValueChange?.(value === true);
   };
 
@@ -43,16 +49,39 @@ export function Checkbox({
       className={cn(
         "inline-flex items-center gap-2",
         isDisabled ? "opacity-50" : "",
+        classNames?.base,
         className,
       )}
     >
       <BaseCheckbox
         checked={checkedValue}
         disabled={isDisabled}
+        id={checkboxId}
         onCheckedChange={handleCheckedChange}
         {...props}
       />
-      {children ? <span className="text-sm">{children}</span> : null}
+      {children ? (
+        <label
+          className={cn(
+            "text-sm select-none",
+            isDisabled ? "cursor-not-allowed" : "cursor-pointer",
+            classNames?.label,
+          )}
+          htmlFor={checkboxId}
+          onClick={(event) => {
+            if (isDisabled) {
+              event.preventDefault();
+              return;
+            }
+            const target = event.target as HTMLElement | null;
+            if (target?.closest("a, button, input, select, textarea")) {
+              event.preventDefault();
+            }
+          }}
+        >
+          {children}
+        </label>
+      ) : null}
     </div>
   );
 }
