@@ -70,8 +70,8 @@ dx-3fv/
 - **后端单测与竞态**：`cd go-backend && go test -p 1 ./... && go test -p 1 -parallel 1 ./tests/contract && go test -race ./internal/http/handler ./internal/ws`
 - **Agent 单测与竞态**：`cd go-gost && go test ./... && cd x && go test -race ./socket/...`
 - **前端构建与单测**：`cd vite-frontend && pnpm install --frozen-lockfile && pnpm run build && node --test $(find src -name '*.test.ts' | sort)`
-- **原生发布包构建**：在已打 Annotated Tag（如 `v2.0.0-rc.1`）且工作区干净的提交上运行 `bash scripts/build-native-release.sh v2.0.0-rc.1`，输出 `dx-3fv-<ver>.tar.gz`、`.sha256`、`install.sh`（Agent 引导脚本）及源码归档。
-- **版本规范**：候选版使用 `v2.0.0-rc.1`、`v2.0.0-rc.2` 递增，禁止移动/覆盖已发布 Tag；正式版发布为 `v2.0.0`，后续常规修复递增补丁位 `v2.0.1`、`v2.0.2`。
+- **原生发布包构建**：在已打 Annotated Tag（如 `v2.0.0`）且工作区干净的提交上运行 `bash scripts/build-native-release.sh v2.0.0`，输出 `dx-3fv-<ver>.tar.gz`、`.sha256`、`install.sh`（Agent 引导脚本）及源码归档。
+- **版本规范**：自 `v2.0.0` 起永久取消 RC / Beta / Alpha / Prerelease 预发布，所有对外版本均为正式版；严格按十进制补丁位递增（`v2.0.0` → `v2.0.1` → … → `v2.0.9` → `v2.1.0`，禁止使用 `v2.0.10`，禁止移动或覆盖已发布的 Tag 与 Release）。
 
 ## 7. 关键演进摘要
 

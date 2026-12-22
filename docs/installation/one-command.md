@@ -1,34 +1,54 @@
-# DX-3FV 一键安装与卸载说明
+# DX-3FV 一键安装与安全卸载指南（v2.0.0 正式版）
 
-## Panel 候选版一键安装（Debian 12 amd64）
+## 一、Panel 一键安装（Debian 12 x86_64）
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/v2.0.0-rc.1/scripts/install.sh) --version v2.0.0-rc.1
-```
-
-脚本会自动执行：
-1. 系统、架构、内存、磁盘、端口（`80`/`443`/`17365`）与域名 DNS 预检；
-2. 安装必要基础依赖（`ca-certificates`、`curl`、`caddy`、`jq`、`openssl`、`sqlite3`、`tar`、`gzip`、`iproute2`）；
-3. 从 GitHub Release 下载指定版本安装包与 `.sha256` 校验文件，校验失败立即中止；
-4. 安装 `/opt/dx-3fv`、初始化 Schema 21 数据库、生成 `0600` 权限管理员凭据 `/root/.config/dx-3fv/admin.env`；
-5. 配置 Caddy 独立站点文件 `/etc/caddy/conf.d/dx-3fv.caddy` 并等待 HTTPS 就绪。
-
-## Agent 一键安装
-
-在面板 **主机管理** 中新增主机后点击 **安装命令** 复制并在目标节点执行：
+### 交互式安装
 
 ```bash
-curl -L https://github.com/torr9522/dx-3fv/releases/download/v2.0.0-rc.1/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false VERSION=v2.0.0-rc.1 ./install.sh -a <PANEL_DOMAIN> -s <NODE_SECRET>
+bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts/install.sh)
 ```
 
-## 安全卸载（仅清理 DX-3FV 自身资产）
+### 无交互自动化安装
 
-- 保留数据库目录：
+```bash
+DX3FV_DOMAIN=panel.example.com \
+DX3FV_ACME_MODE=production \
+DX3FV_ADMIN_MODE=random \
+bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts/install.sh) --non-interactive
+```
+
+- 默认安装正式版 `v2.0.0`，从 GitHub Release 下载带显式版本号的发布包并强制执行 SHA256 校验。
+- 管理员初始凭据保存在 `/root/.config/dx-3fv/admin.env`（`0600`）。
+- 共享网站安全：仅创建/维护 `/etc/caddy/conf.d/dx-3fv.caddy`，Caddy 已运行时优先执行 `systemctl reload caddy` 平滑加载，不修改、不删除、不中断同机其他网站。
+
+## 二、Agent 安装（在线与离线）
+
+### 在线安装（面板内一键复制）
+
+```bash
+curl -L https://github.com/torr9522/dx-3fv/releases/download/v2.0.0/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false VERSION=v2.0.0 ./install.sh -a <PANEL_DOMAIN> -s <NODE_SECRET>
+```
+
+### 离线安装包安装（无法访问 GitHub 的国内节点 / IX 节点）
+
+```bash
+bash ./install.sh --package /path/to/dx-3fv-v2.0.0.tar.gz -a <PANEL_DOMAIN> -s <NODE_SECRET>
+```
+
+- 若同目录存在 `dx-3fv-v2.0.0.tar.gz.sha256` 将自动校验，也可通过 `--sha256 <file>` 显式指定校验文件。
+- 离线模式全程不访问 GitHub，不调用 `apt-get`，仅验证架构（`x86_64`）、本地 CA 证书与 SHA256 校验值后完成原生部署。
+
+## 三、安全卸载
+
+- 保留数据库与配置目录卸载 Panel：
   ```bash
-  bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/v2.0.0-rc.1/scripts/install.sh) --uninstall
+  bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts/install.sh) --uninstall
   ```
-- 彻底清理数据目录：
+- 彻底清除 DX-3FV 自身目录与数据库（不影响同机其他网站、Nginx/Caddy 配置或系统服务）：
   ```bash
-  bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/v2.0.0-rc.1/scripts/install.sh) --uninstall --purge-data
+  bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts/install.sh) --uninstall --purge-data
   ```
-卸载脚本仅清理 `dx-3fv-panel.service`、`/etc/caddy/conf.d/dx-3fv.caddy` 与 `/opt/dx-3fv` 等 DX-3FV 自身资产，不会删除其他站点配置或无关服务。
+- 卸载 Agent：
+  ```bash
+  bash ./install.sh --uninstall
+  ```

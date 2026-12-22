@@ -79,9 +79,9 @@ func TestNativeReleaseTemplatesDoNotContainDeploymentIdentity(t *testing.T) {
 
 	for name, contents := range map[string]string{
 		"panel.env.example": panelEnv,
-		"dx-3-fv.caddy":     caddy,
+		"dx-3fv.caddy":      caddy,
 	} {
-		for _, forbidden := range []string{"ixcs.88988588.xyz", "185.126.158.33"} {
+		for _, forbidden := range []string{".xyz", "root@", "BEGIN PRIVATE KEY"} {
 			if strings.Contains(contents, forbidden) {
 				t.Fatalf("%s contains deployment-specific value %q", name, forbidden)
 			}

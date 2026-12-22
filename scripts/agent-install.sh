@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 REPOSITORY="torr9522/dx-3fv"
-VERSION="${VERSION:-v2.0.0-rc.1}"
+VERSION="${VERSION:-v2.0.0}"
 PROXY_ENABLED="${PROXY_ENABLED:-false}"
 PROXY_URL="${PROXY_URL:-}"
 INSTANCE="${DX3FV_AGENT_INSTANCE:-dx-3fv-agent}"
@@ -28,7 +28,8 @@ usage() {
 DX-3FV native Agent installer (Debian/Linux amd64)
 
 Usage:
-  VERSION=v2.0.0-rc.1 bash install.sh -a <panel-host[:port]> -s <node-secret>
+  VERSION=v2.0.0 bash install.sh -a <panel-host[:port]> -s <node-secret>
+  bash install.sh --package /path/to/dx-3fv-v2.0.0.tar.gz -a <panel-host[:port]> -s <node-secret>
   bash install.sh --uninstall
 EOF
 }
@@ -46,6 +47,12 @@ while [[ $# -gt 0 ]]; do
     *) fail "未知参数: $1" ;;
   esac
 done
+
+# Strip trailing CR from copy-pasted arguments
+PANEL_ADDR="${PANEL_ADDR%$'\r'}"
+SECRET="${SECRET%$'\r'}"
+VERSION="${VERSION%$'\r'}"
+INSTANCE="${INSTANCE%$'\r'}"
 
 [[ $EUID -eq 0 ]] || fail "必须以 root 运行"
 [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9_-]{1,31}$ ]] || fail "无效实例名: $INSTANCE"
