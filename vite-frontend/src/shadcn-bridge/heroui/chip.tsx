@@ -36,6 +36,23 @@ function colorVariant(color: ChipColor) {
   return "default" as const;
 }
 
+function borderedToneClass(color: ChipColor): string {
+  switch (color) {
+    case "primary":
+      return "border-primary/50 text-primary bg-transparent";
+    case "secondary":
+      return "border-secondary/50 text-secondary bg-transparent";
+    case "success":
+      return "border-success/50 text-success bg-transparent";
+    case "warning":
+      return "border-warning/50 text-warning bg-transparent";
+    case "danger":
+      return "border-danger/50 text-danger bg-transparent";
+    default:
+      return "border-default-300 text-default-700 dark:border-default-600 dark:text-default-200 bg-transparent";
+  }
+}
+
 export function Chip({
   children,
   className,
@@ -44,16 +61,18 @@ export function Chip({
   variant = "solid",
   ...props
 }: ChipProps) {
+  const isBordered = variant === "bordered";
+
   return (
     <Badge
       className={cn(
         variant === "flat" || variant === "light" ? "bg-opacity-15" : "",
-        variant === "bordered" ? "border-current bg-transparent" : "",
+        isBordered ? borderedToneClass(color) : "",
         size === "sm" ? "px-2 py-0 text-[10px]" : "",
         size === "lg" ? "px-3 py-1 text-sm" : "",
         className,
       )}
-      variant={colorVariant(color)}
+      variant={isBordered ? "outline" : colorVariant(color)}
       {...props}
     >
       {children}

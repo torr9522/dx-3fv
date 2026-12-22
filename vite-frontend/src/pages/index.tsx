@@ -202,7 +202,7 @@ export default function IndexPage() {
   };
 
   return (
-    <div className="relative flex flex-col min-h-screen bg-mesh-gradient overflow-hidden">
+    <div className="relative flex flex-col min-h-screen bg-mesh-gradient overflow-x-hidden">
       <section className="flex flex-col items-center justify-center flex-1 w-full p-4 relative z-10">
         <motion.div
           animate={{ opacity: 1, y: 0 }}
@@ -217,11 +217,19 @@ export default function IndexPage() {
                 {siteConfig.name}
               </h1>
               <p className="text-sm text-default-500 mt-2 font-medium">
-                Sign in to manage your networks
+                登录以管理您的转发网络
               </p>
             </CardHeader>
             <CardBody className="px-6 py-6 mt-2">
-              <div className="flex flex-col gap-5">
+              <form
+                className="flex flex-col gap-5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!loading) {
+                    void handleLogin();
+                  }
+                }}
+              >
                 <Input
                   classNames={{
                     inputWrapper:
@@ -231,8 +239,8 @@ export default function IndexPage() {
                   errorMessage={errors.username}
                   isDisabled={loading}
                   isInvalid={!!errors.username}
-                  label="Username"
-                  placeholder="admin"
+                  label="用户名"
+                  placeholder="请输入用户名"
                   value={form.username}
                   variant="bordered"
                   onChange={(e) =>
@@ -249,8 +257,8 @@ export default function IndexPage() {
                   }}
                   isDisabled={loading}
                   isInvalid={!!errors.password}
-                  label="Password"
-                  placeholder="••••••••"
+                  label="密码"
+                  placeholder="请输入密码"
                   type="password"
                   value={form.password}
                   variant="bordered"
@@ -264,13 +272,9 @@ export default function IndexPage() {
                   className="mt-4 h-12 rounded-xl bg-primary text-white font-bold text-base shadow-[0_8px_16px_rgba(0,122,255,0.3)] transition-transform active:scale-[0.98]"
                   disabled={loading}
                   isLoading={loading}
-                  onPress={handleLogin}
+                  type="submit"
                 >
-                  {loading
-                    ? showCaptcha
-                      ? "Verifying..."
-                      : "Signing in..."
-                    : "Sign In"}
+                  {loading ? (showCaptcha ? "验证中..." : "登录中...") : "登录"}
                 </Button>
                 {passkeyEnabled && (
                   <Button
@@ -282,7 +286,7 @@ export default function IndexPage() {
                     选择通行证密钥登录
                   </Button>
                 )}
-              </div>
+              </form>
             </CardBody>
           </Card>
         </motion.div>
@@ -290,7 +294,7 @@ export default function IndexPage() {
         {/* 版权信息 - 固定在底部，不占据布局空间 */}
 
         <VersionFooter
-          containerClassName="fixed inset-x-0 bottom-4 text-center py-4"
+          containerClassName="mt-6 text-center py-2"
           poweredClassName="text-xs text-gray-400 dark:text-gray-500"
           updateBadgeClassName="ml-2 inline-flex items-center rounded-full bg-rose-500/90 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white"
           version={isWebView ? siteConfig.app_version : siteConfig.version}

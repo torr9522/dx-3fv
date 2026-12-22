@@ -7,6 +7,7 @@ import type {
   GroupPermissionApiItem,
   NodeReleaseApiItem,
   NodeApiItem,
+  NodeEventLogListData,
   SpeedLimitApiItem,
   TunnelBatchDeletePreviewApiData,
   TunnelBatchDeleteWithForwardsApiData,
@@ -166,8 +167,47 @@ export const batchUpgradeNodes = (
     { ids, version: version || "", channel },
     { timeout: 15 * 60 * 1000 },
   );
+export interface CachedAgentPackageApiItem {
+  version: string;
+  arch: string;
+  sha256: string;
+  size: number;
+  source: "release" | "upload" | string;
+  buildChannel?: string;
+  commit?: string;
+  cachedAt: number;
+  integrityOk: boolean;
+}
+
+export interface NodeVersionStatusApiData {
+  latestFormalVersion: string;
+  checkStatus: "ok" | "error";
+  checkError?: string;
+  cachedPackages: CachedAgentPackageApiItem[];
+}
+
 export const getNodeReleases = (channel: ReleaseChannel = "stable") =>
   Network.post<NodeReleaseApiItem[]>("/node/releases", { channel });
+export const getNodeVersionStatus = () =>
+  Network.post<NodeVersionStatusApiData>("/node/version-status");
+export const uploadNodeAgentPackage = (file: File, sha256?: string) => {
+  const formData = new FormData();
+
+  formData.append("file", file);
+  if (sha256 && sha256.trim()) {
+    formData.append("sha256", sha256.trim());
+  }
+
+  return Network.postForm<CachedAgentPackageApiItem>(
+    "/node/agent-package/upload",
+    formData,
+    { timeout: 5 * 60 * 1000 },
+  );
+};
+export const getNodeAgentPackages = () =>
+  Network.post<CachedAgentPackageApiItem[]>("/node/agent-package/list");
+export const deleteNodeAgentPackage = (version: string, arch: string) =>
+  Network.post("/node/agent-package/delete", { version, arch });
 export const rollbackNode = (id: number) =>
   Network.post("/node/rollback", { id });
 export const testNodeNftables = (nodeId: number) =>
@@ -269,9 +309,17 @@ export const createForwardPageGroup = (data: {
   name: string;
   entryNodeId?: number;
   tunnelId?: number;
+  protocol?: string;
 }) => Network.post<ForwardPageGroupApiItem>("/forward-page-group/create", data);
-export const updateForwardPageGroup = (id: number, name: string) =>
-  Network.post("/forward-page-group/update", { id, name });
+export const updateForwardPageGroup = (
+  id: number,
+  name: string,
+  protocol?: string,
+) =>
+  Network.post(
+    "/forward-page-group/update",
+    protocol !== undefined ? { id, name, protocol } : { id, name },
+  );
 export const deleteForwardPageGroup = (id: number) =>
   Network.post("/forward-page-group/delete", { id });
 
@@ -718,6 +766,7 @@ export interface IXPathProfileApiItem {
   ixNodeId: number;
   entryPoolId: number;
   ixPoolId: number;
+  protocolMode?: "tcp" | "udp" | "tcp_udp" | "";
   status: number;
   createdTime: number;
   updatedTime: number;
@@ -740,6 +789,8 @@ export interface IXRouteApiItem {
   outFlow: number;
   createdTime: number;
   updatedTime: number;
+  trafficLimitBytes?: number;
+  limitPaused?: number;
 }
 
 export type IXPathProfileMutation = Omit<
@@ -756,6 +807,7 @@ export interface IXRouteCreatePayload {
   landingHost: string;
   landingPort: number;
   protocolMode: IXRouteApiItem["protocolMode"];
+  trafficLimitGb?: number;
 }
 
 export type IXRouteUpdatePayload = Omit<
@@ -771,17 +823,32 @@ export interface IXRouteProbeLegApiItem {
   method: string;
   status: "PASS" | "FAIL" | "UNVERIFIED" | "NOT_PROBED";
   latencyMs: number;
+  section?: string;
+  target?: string;
   loss: number;
+  failureRate?: number;
+  successCount?: number;
+  totalCount?: number;
+  quality?: string;
   error?: string;
 }
 
 export interface IXRouteDiagnosisApiItem {
   id: number;
   routeId: number;
+  routeName?: string;
   taskType: "MANUAL_DIAGNOSTIC";
   protocolMode: IXRouteApiItem["protocolMode"];
   payloadEcho: boolean;
-  overallStatus: "PASS" | "FAIL" | "UNVERIFIED";
+  overallStatus: "PASS" | "FAIL" | "UNVERIFIED" | "TCP_NOT_APPLICABLE";
+  tcpNotApplicable?: boolean;
+  message?: string;
+  estimatedLatencyMs?: number;
+  totalHops?: number;
+  successHops?: number;
+  failedHops?: number;
+  faultLocation?: string;
+  faultReason?: string;
   startedTime: number;
   completedTime: number;
   legs: IXRouteProbeLegApiItem[];
@@ -845,20 +912,30 @@ export const getLatestIXRouteDiagnosis = (id: number) =>
   );
 
 export type BusinessHealthType = "forward" | "ix_route";
+export type BusinessSubType = "single" | "tunnel" | "multiport";
+
+export type BusinessHealthStatus =
+  | "waiting"
+  | "checking"
+  | "healthy"
+  | "degraded"
+  | "timeout"
+  | "recovering"
+  | "partial"
+  | "unverified"
+  | "stale"
+  | "offline"
+  | "paused";
 
 export interface BusinessHealthApiItem {
   id: number;
   businessType: BusinessHealthType;
+  subType?: BusinessSubType;
   businessId: number;
-  status:
-    | "waiting"
-    | "checking"
-    | "healthy"
-    | "degraded"
-    | "timeout"
-    | "recovering"
-    | "partial"
-    | "unverified";
+  status: BusinessHealthStatus;
+  effectiveStatus?: BusinessHealthStatus;
+  stale?: boolean;
+  nodeOffline?: boolean;
   details?: unknown;
   latencyMs: number;
   failureStage: string;
@@ -873,3 +950,127 @@ export interface BusinessHealthApiItem {
 
 export const getBusinessHealthList = () =>
   Network.get<BusinessHealthApiItem[]>("/business-health/list");
+
+export interface BusinessMonitorSummaryApiData {
+  total: number;
+  enabled: number;
+  healthy: number;
+  fault: number;
+  degraded: number;
+  recovering: number;
+  offline: number;
+  stale: number;
+  waiting: number;
+  paused: number;
+  limitPaused: number;
+  tcpNotApplicable: number;
+  abnormalTotal: number;
+  byType: {
+    single: number;
+    tunnel: number;
+    multiport: number;
+  };
+}
+
+export interface BusinessMonitorOfflineNodeApiItem {
+  nodeId: number;
+  nodeName: string;
+  affectedCount: number;
+}
+
+export interface BusinessMonitorFilterOption {
+  id?: number;
+  name: string;
+}
+
+export interface BusinessMonitorItemApiData {
+  businessType: BusinessHealthType;
+  subType: BusinessSubType;
+  businessId: number;
+  name: string;
+  protocol: string;
+  enabled: boolean;
+  paused: boolean;
+  limitPaused: boolean;
+  groupName?: string;
+  entryNodeId?: number;
+  entryNodeName?: string;
+  entryAddress?: string;
+  ixNodeId?: number;
+  ixNodeName?: string;
+  ixPort?: number;
+  targetAddress?: string;
+  status: BusinessHealthStatus;
+  effectiveStatus: BusinessHealthStatus;
+  stale: boolean;
+  nodeOffline: boolean;
+  estimatedLatencyMs: number;
+  failureStage?: string;
+  failureLabel?: string;
+  failureReason?: string;
+  failureStreak: number;
+  successStreak: number;
+  checkedTime: number;
+  lastSuccessTime: number;
+  recoveredTime: number;
+  activeIncidentStartedTime?: number;
+  activeIncidentFailureCount?: number;
+}
+
+export interface BusinessMonitorOverviewApiData {
+  generatedAt: number;
+  summary: BusinessMonitorSummaryApiData;
+  offlineNodes: BusinessMonitorOfflineNodeApiItem[];
+  filters: {
+    entryNodes: BusinessMonitorFilterOption[];
+    ixNodes: BusinessMonitorFilterOption[];
+    groups: string[];
+  };
+  items: BusinessMonitorItemApiData[];
+}
+
+export interface BusinessFaultIncidentApiItem {
+  id: number;
+  businessType: BusinessHealthType;
+  subType: BusinessSubType;
+  businessId: number;
+  businessName: string;
+  entryNodeId: number;
+  entryNodeName: string;
+  ixNodeId: number;
+  ixNodeName: string;
+  targetSummary: string;
+  status: "active" | "recovered" | "closed";
+  closeReason: string;
+  failureStage: string;
+  failureLabel: string;
+  failureReason: string;
+  startedTime: number;
+  lastSeenTime: number;
+  endedTime: number;
+  durationMs: number;
+  failureCount: number;
+  createdTime: number;
+  updatedTime: number;
+}
+
+export const getBusinessMonitorOverview = () =>
+  Network.get<BusinessMonitorOverviewApiData>("/business-monitor/overview");
+
+export const getBusinessMonitorIncidents = (params?: {
+  status?: string;
+  subType?: string;
+  search?: string;
+  limit?: number;
+}) =>
+  Network.get<BusinessFaultIncidentApiItem[]>(
+    "/business-monitor/incidents",
+    params,
+  );
+
+export const getNodeLogs = (nodeId: number, page = 1, pageSize = 30) =>
+  Network.get<NodeEventLogListData>(
+    `/node/logs?nodeId=${encodeURIComponent(String(nodeId))}&page=${page}&pageSize=${pageSize}`,
+  );
+
+export * from "./speedtest";

@@ -225,6 +225,7 @@ func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
 		Updates(map[string]interface{}{
 			"in_flow":          0,
 			"out_flow":         0,
+			"limit_paused":     0,
 			"traffic_reset_at": now,
 			"updated_time":     now,
 		}).Error
@@ -457,11 +458,11 @@ func (r *Repository) BeginTx() *gorm.DB {
 	return tx
 }
 
-func (r *Repository) UpdateTunnelOrder(tunnelID int64, inx int, now int64) {
+func (r *Repository) UpdateTunnelOrder(tunnelID int64, inx int, now int64) error {
 	if r == nil || r.db == nil {
-		return
+		return errors.New("repository not initialized")
 	}
-	_ = r.db.Model(&model.Tunnel{}).
+	return r.db.Model(&model.Tunnel{}).
 		Where("id = ?", tunnelID).
 		Updates(map[string]interface{}{"inx": inx, "updated_time": now}).Error
 }
@@ -820,6 +821,9 @@ func (r *Repository) DeleteForwardCascade(forwardID int64) error {
 			return err
 		}
 		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.ForwardPort{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("business_type = ? AND business_id = ?", "forward", forwardID).Delete(&model.BusinessHealth{}).Error; err != nil {
 			return err
 		}
 		return tx.Where("id = ?", forwardID).Delete(&model.Forward{}).Error
@@ -1427,6 +1431,17 @@ func (r *Repository) EnsureUserTunnelGrant(userID, tunnelID int64) (int64, bool,
 
 func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, now int64, inx int, entryNodeIDs []int64, port int, inIp string, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, sequential ...bool) (int64, error) {
 	return r.createForwardTx(userID, userName, name, tunnelID, "tcp+udp", remoteAddr, strategy, now, inx, entryNodeIDs, port, inIp, speedID, maxConn, ipMaxConn, ipSpeedID, proxyProtocol, proxyProtocolReceive, proxyProtocolSend, len(sequential) > 0 && sequential[0])
+}
+
+func (r *Repository) CreateForwardWithProtocolTx(userID int64, userName, name string, tunnelID int64, protocol, remoteAddr, strategy string, now int64, inx int, entryNodeIDs []int64, port int, inIp string, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, sequential bool) (int64, error) {
+	return r.createForwardTx(userID, userName, name, tunnelID, protocol, remoteAddr, strategy, now, inx, entryNodeIDs, port, inIp, speedID, maxConn, ipMaxConn, ipSpeedID, proxyProtocol, proxyProtocolReceive, proxyProtocolSend, sequential)
+}
+
+func (r *Repository) SetForwardPageGroupID(forwardID, pageGroupID int64) error {
+	if r == nil || r.db == nil || forwardID <= 0 {
+		return nil
+	}
+	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Update("page_group_id", pageGroupID).Error
 }
 
 func (r *Repository) CreateDirectForwardTx(userID int64, userName, name, protocol, remoteAddr, strategy string, now int64, inx int, entryNodeID int64, port int, inIP string, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, sequential bool) (int64, error) {

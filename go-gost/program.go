@@ -67,7 +67,21 @@ func (p *program) Start() (err error) {
 			p.stopRuntime()
 		}
 	}()
+	cfgPath := socket.DefaultRuntimeConfigPath(cfgFile)
+	if cfgPath != "" {
+		if recovered, backupPath, recErr := socket.QuarantineCorruptJSONConfig(cfgPath); recErr != nil {
+			logger.Default().Warnf("failed to inspect runtime config %s: %v", cfgPath, recErr)
+		} else if recovered {
+			logger.Default().Warnf("corrupted runtime config %s backed up to %s; reset to empty config for panel resync", cfgPath, backupPath)
+		}
+	}
 	cfg, err := parser.Parse()
+	if err != nil && cfgPath != "" {
+		if backupPath, recErr := socket.BackupAndResetRuntimeConfig(cfgPath); recErr == nil {
+			logger.Default().Warnf("unparseable runtime config %s (%v) backed up to %s; retrying with empty config for panel resync", cfgPath, err, backupPath)
+			cfg, err = parser.Parse()
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -230,6 +244,7 @@ func (p *program) Stop() error {
 	defer unlock()
 	p.stopped = true
 	p.stopRuntime()
+	xservice.GetGlobalTrafficManager().Stop()
 	return nil
 }
 

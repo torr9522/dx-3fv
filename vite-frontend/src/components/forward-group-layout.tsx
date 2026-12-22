@@ -78,6 +78,8 @@ export function ForwardGroupContainer({
   dragHandle,
   onToggle,
   onAddBusiness,
+  onSpeedtest,
+  speedtestLabel,
   onEdit,
   onDelete,
 }: {
@@ -91,6 +93,8 @@ export function ForwardGroupContainer({
   dragHandle?: ReactNode;
   onToggle: () => void;
   onAddBusiness: () => void;
+  onSpeedtest?: () => void;
+  speedtestLabel?: string;
   onEdit?: () => void;
   onDelete?: () => void;
 }) {
@@ -131,6 +135,7 @@ export function ForwardGroupContainer({
           {onEdit && (
             <Button
               isIconOnly
+              aria-label={`重命名分组 ${name}`}
               title="重命名分组"
               variant="flat"
               onPress={onEdit}
@@ -141,12 +146,23 @@ export function ForwardGroupContainer({
           {onDelete && (
             <Button
               isIconOnly
+              aria-label={`删除分组 ${name}`}
               color="danger"
               title="删除分组"
               variant="flat"
               onPress={onDelete}
             >
               <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
+          {onSpeedtest && (
+            <Button
+              color="secondary"
+              size="sm"
+              variant="flat"
+              onPress={onSpeedtest}
+            >
+              {speedtestLabel || "链路测速"}
             </Button>
           )}
           <Button
@@ -197,11 +213,11 @@ export function ForwardBusinessRow({
   actions: ReactNode;
 }) {
   return (
-    <div className="grid gap-3 py-4 md:grid-cols-[minmax(150px,1.2fr)_minmax(180px,1.4fr)_minmax(170px,1fr)_auto] md:items-center">
-      <div className="min-w-0">{identity}</div>
+    <div className="grid gap-3 py-4 pl-4 sm:pl-14 md:grid-cols-2 xl:grid-cols-[minmax(255px,1.2fr)_minmax(275px,1.5fr)_minmax(175px,1fr)_auto] xl:items-center">
+      <div className="min-w-0 text-left">{identity}</div>
       <div className="min-w-0">{route}</div>
       <div className="min-w-0">{traffic}</div>
-      <div className="flex flex-wrap gap-2 md:justify-end">{actions}</div>
+      <div className="flex flex-wrap items-center gap-2 xl:justify-end">{actions}</div>
     </div>
   );
 }

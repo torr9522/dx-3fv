@@ -52,18 +52,48 @@ func checkSingleRemoteAddr(addr string) error {
 		}
 	}
 
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return fmt.Errorf("could not resolve address %q: %v", addr, err)
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" {
+		return fmt.Errorf("invalid address format: empty host")
+	}
+
+	var ips []net.IP
+	if parsed := net.ParseIP(host); parsed != nil {
+		ips = []net.IP{parsed}
+	} else {
+		var lookupErr error
+		ips, lookupErr = net.LookupIP(host)
+		if lookupErr != nil {
+			return fmt.Errorf("could not resolve address %q: %v", addr, lookupErr)
+		}
 	}
 
 	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() {
+		if isDisallowedRemoteIP(ip) {
 			return fmt.Errorf("address %q resolves to internal IP: %s", addr, ip.String())
 		}
 	}
 
 	return nil
+}
+
+func isDisallowedRemoteIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// CGNAT / Shared Address Space 100.64.0.0/10
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast()
 }
 
 // IsValidNodeAddress ensures the address is strictly a host or host:port.

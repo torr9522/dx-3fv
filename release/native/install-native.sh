@@ -26,11 +26,18 @@ if [[ ! -f /etc/dx-3fv/panel.env ]]; then
     "$target/deploy/panel.env.example" >/etc/dx-3fv/panel.env
 fi
 install -m 0644 "$target/deploy/dx-3fv-panel.service" /etc/systemd/system/dx-3fv-panel.service
+if [[ -d /etc/logrotate.d && -f "$target/deploy/dx-3fv-panel.logrotate" ]]; then
+  install -m 0644 "$target/deploy/dx-3fv-panel.logrotate" /etc/logrotate.d/dx-3fv
+fi
+if [[ -d /etc/cron.daily && -f "$target/scripts/dx-3fv-log-cleanup.sh" ]]; then
+  install -m 0755 "$target/scripts/dx-3fv-log-cleanup.sh" /etc/cron.daily/dx-3fv-log-cleanup
+fi
 ln -sfn "$target" /opt/dx-3fv/current
 systemctl daemon-reload
 systemctl enable --now dx-3fv-panel.service
 if ! "$target/scripts/health-check.sh"; then
   systemctl disable --now dx-3fv-panel.service || true
   rm -f /opt/dx-3fv/current
+  rm -rf -- "$target"
   exit 1
 fi

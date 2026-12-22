@@ -1,8 +1,22 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { useNavigate } from "react-router";
+import { Activity, AlertTriangle, CheckCircle2 } from "lucide-react";
 
-import { resetAllTraffic } from "@/api";
+import {
+  getBusinessMonitorOverview,
+  getIXPathProfiles,
+  getIXRoutes,
+  getNodeList,
+  resetAllTraffic,
+  type BusinessMonitorOverviewApiData,
+} from "@/api";
+import {
+  BusinessDiagnosisModal,
+  type BusinessDiagnosisTarget,
+} from "@/components/diagnosis-result-view";
+import { Chip } from "@/shadcn-bridge/heroui/chip";
+import { getHealthStatusDisplay } from "@/utils/status-display";
 
 import { AnimatedPage } from "@/components/animated-page";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
@@ -67,6 +81,7 @@ export default function DashboardPage() {
     forwardList,
     statisticsFlows,
     trafficSummary,
+    ruleSummary,
     nodeExpiryReminders,
     isAdmin,
     announcement,
@@ -80,6 +95,72 @@ export default function DashboardPage() {
   const [addressModalTitle, setAddressModalTitle] = useState("");
   const [addressList, setAddressList] = useState<AddressItem[]>([]);
   const [resetAllModalOpen, setResetAllModalOpen] = useState(false);
+  const [bizOverview, setBizOverview] =
+    useState<BusinessMonitorOverviewApiData | null>(null);
+  const [multiportRules, setMultiportRules] = useState<Forward[]>([]);
+  const [dashDiagTarget, setDashDiagTarget] =
+    useState<BusinessDiagnosisTarget | null>(null);
+
+  const loadBizOverview = useCallback(async () => {
+    const [overviewRes, routesRes, pathsRes, nodesRes] = await Promise.all([
+      getBusinessMonitorOverview().catch(() => null),
+      getIXRoutes().catch(() => null),
+      getIXPathProfiles().catch(() => null),
+      getNodeList().catch(() => null),
+    ]);
+    if (overviewRes && overviewRes.code === 0 && overviewRes.data) {
+      setBizOverview(overviewRes.data);
+    }
+    if (routesRes && routesRes.code === 0 && Array.isArray(routesRes.data)) {
+      const pathMap = new Map<number, { name: string; entryNodeId: number }>();
+      if (pathsRes && pathsRes.code === 0 && Array.isArray(pathsRes.data)) {
+        pathsRes.data.forEach((p) => {
+          pathMap.set(p.id, { name: p.name, entryNodeId: p.entryNodeId });
+        });
+      }
+      const nodeIpMap = new Map<number, string>();
+      if (nodesRes && nodesRes.code === 0 && Array.isArray(nodesRes.data)) {
+        nodesRes.data.forEach((n) => {
+          const ip = (n.serverIpV4 || n.serverIp || "").trim();
+          if (ip) nodeIpMap.set(n.id, ip);
+        });
+      }
+      const activeRoutes: Forward[] = routesRes.data
+        .filter(
+          (r) =>
+            r.desiredState !== "deleted" && r.observedState !== "deleted",
+        )
+        .map((r) => {
+          const pathMeta = pathMap.get(r.pathProfileId);
+          const entryIp = pathMeta
+            ? nodeIpMap.get(pathMeta.entryNodeId) || ""
+            : "";
+          return {
+            id: -r.id,
+            name: r.name,
+            tunnelId: -r.pathProfileId,
+            tunnelName: pathMeta
+              ? `多端口 · ${pathMeta.name}`
+              : "多端口转发",
+            inIp: entryIp,
+            inPort: r.entryPort,
+            remoteAddr: `${r.landingHost}:${r.landingPort}`,
+            inFlow: r.inFlow || 0,
+            outFlow: r.outFlow || 0,
+          };
+        });
+      setMultiportRules(activeRoutes);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void loadBizOverview();
+    const timer = window.setInterval(() => {
+      void loadBizOverview();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [isAdmin, loadBizOverview]);
   const [resettingAllTraffic, setResettingAllTraffic] = useState(false);
 
   const formatFlow = formatTraffic;
@@ -298,7 +379,7 @@ export default function DashboardPage() {
 
       return totalLimit > 0 ? Math.min((totalUsed / totalLimit) * 100, 100) : 0;
     } else if (type === "forwards") {
-      const totalUsed = forwardList.length;
+      const totalUsed = ruleSummary.totalCount;
       const totalLimit = userInfo.num || 0;
 
       // 无限制时返回0%
@@ -419,13 +500,15 @@ export default function DashboardPage() {
     }
   };
 
+  const allRuleConfigs = [...forwardList, ...multiportRules];
+
   const groupedForwards = () => {
     const groups: {
       [key: string]: { tunnelName: string; forwards: Forward[] };
     } = {};
 
-    forwardList.forEach((forward) => {
-      const tunnelName = forward.tunnelName || "未知隧道";
+    allRuleConfigs.forEach((forward) => {
+      const tunnelName = forward.tunnelName || (forward.tunnelId === 0 ? "单端口直连" : "未知隧道");
 
       if (!groups[tunnelName]) {
         groups[tunnelName] = {
@@ -663,10 +746,10 @@ export default function DashboardPage() {
       <div className="flex justify-between items-center mb-6">
         <div>
           <h1 className="text-2xl lg:text-3xl font-bold text-foreground">
-            Good morning, {username}
+            你好，{username}
           </h1>
           <p className="text-sm text-default-500 mt-1">
-            Here&apos;s what&apos;s happening with your network today.
+            当前转发网络运行概览
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -856,6 +939,12 @@ export default function DashboardPage() {
                   ? "无限制"
                   : `${calculateUsagePercentage("forwards").toFixed(1)}%`}
               </p>
+              <p
+                className="text-[11px] text-default-400 mt-0.5 truncate"
+                title={`单端口 ${ruleSummary.singlePortCount} · 隧道 ${ruleSummary.tunnelForwardCount} · 多端口 ${ruleSummary.multiportCount}`}
+              >
+                单端口 {ruleSummary.singlePortCount} · 隧道 {ruleSummary.tunnelForwardCount} · 多端口 {ruleSummary.multiportCount}
+              </p>
             </div>
           }
           icon={
@@ -874,9 +963,132 @@ export default function DashboardPage() {
           }
           iconClassName="bg-orange-100 dark:bg-orange-500/20"
           title="已用规则"
-          value={forwardList.length}
+          value={ruleSummary.totalCount}
         />
       </div>
+
+      {isAdmin && bizOverview && (
+        <Card className="mb-6 border border-divider">
+          <CardBody className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Activity className="h-4 w-4 text-primary" />
+                <span className="text-sm font-semibold text-foreground">
+                  业务健康概览
+                </span>
+                <Chip color="default" size="sm" variant="flat">
+                  全部启用 {bizOverview.summary.enabled}
+                </Chip>
+                <Chip color="success" size="sm" variant="flat">
+                  正常 {bizOverview.summary.healthy}
+                </Chip>
+                <Chip
+                  color={
+                    bizOverview.summary.abnormalTotal > 0 ? "danger" : "default"
+                  }
+                  size="sm"
+                  variant="flat"
+                >
+                  异常 {bizOverview.summary.abnormalTotal}
+                </Chip>
+                {bizOverview.summary.paused > 0 && (
+                  <Chip color="default" size="sm" variant="bordered">
+                    已暂停 {bizOverview.summary.paused}
+                  </Chip>
+                )}
+              </div>
+              <Button
+                color="primary"
+                size="sm"
+                variant="flat"
+                onPress={() => navigate("/business-monitor")}
+              >
+                进入业务监控
+              </Button>
+            </div>
+
+            {(() => {
+              const abnormalList = bizOverview.items.filter(
+                (it) =>
+                  it.enabled &&
+                  (it.effectiveStatus === "timeout" ||
+                    it.effectiveStatus === "offline" ||
+                    it.effectiveStatus === "degraded" ||
+                    it.effectiveStatus === "stale"),
+              );
+              if (abnormalList.length === 0) {
+                return (
+                  <div className="flex items-center gap-2 rounded-lg bg-success-50/70 px-3 py-2 text-xs text-success-700 dark:bg-success-900/20 dark:text-success-300">
+                    <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                    <span>
+                      当前全部 {bizOverview.summary.enabled} 条启用业务无已确认异常（后台每 60 秒自动探测）。
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-danger">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>
+                      优先关注：发现 {abnormalList.length} 条异常业务
+                    </span>
+                  </div>
+                  <div className="divide-y divide-divider rounded-lg border border-danger-200 bg-danger-50/20 dark:border-danger-800/40 dark:bg-danger-900/10">
+                    {abnormalList.slice(0, 5).map((item) => {
+                      const disp = getHealthStatusDisplay(
+                        item.effectiveStatus,
+                        item.failureStreak,
+                        item.successStreak,
+                        item.failureReason,
+                      );
+                      return (
+                        <div
+                          key={`${item.businessType}-${item.businessId}`}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <Chip color={disp.color} size="sm" variant="flat">
+                              {disp.text}
+                            </Chip>
+                            <span className="font-medium text-foreground truncate max-w-[14rem]">
+                              {item.name}
+                            </span>
+                            {item.failureLabel ? (
+                              <span className="text-danger truncate max-w-[16rem]">
+                                {item.failureLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          <Button
+                            color="danger"
+                            size="sm"
+                            variant="light"
+                            onPress={() =>
+                              setDashDiagTarget({
+                                businessType: item.businessType,
+                                subType: item.subType,
+                                businessId: item.businessId,
+                                businessName: item.name,
+                              })
+                            }
+                          >
+                            手动探测
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+          </CardBody>
+        </Card>
+      )}
+      <BusinessDiagnosisModal
+        target={dashDiagTarget}
+        onClose={() => setDashDiagTarget(null)}
+      />
 
       <FlowChartCard
         chartData={processFlowChartData()}
@@ -1075,7 +1287,7 @@ export default function DashboardPage() {
               规则配置
             </h2>
             <span className="px-2 py-1 bg-default-100 dark:bg-default-50 text-default-600 rounded-full text-xs">
-              {forwardList.length}
+              {allRuleConfigs.length}
             </span>
           </div>
         </CardHeader>

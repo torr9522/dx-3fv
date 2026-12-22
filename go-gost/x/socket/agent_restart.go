@@ -77,9 +77,13 @@ func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'
 
 func buildManagedAgentRestartScript(manager agentServiceManager, staged, binary string, cleanLegacy bool) string {
 	control := shellQuote(manager.control)
-	stop, start := control+" stop flux_agent", control+" start flux_agent"
+	serviceName := "flux_agent"
+	if strings.Contains(binary, "dx-3fv-agent") {
+		serviceName = "dx-3fv-agent"
+	}
+	stop, start := control+" stop "+serviceName, control+" start "+serviceName
 	if manager.kind == "openrc" {
-		stop, start = control+" flux_agent stop", control+" flux_agent start"
+		stop, start = control+" "+serviceName+" stop", control+" "+serviceName+" start"
 	}
 	legacy := ""
 	if manager.kind == "systemd" && cleanLegacy {
@@ -87,8 +91,14 @@ func buildManagedAgentRestartScript(manager agentServiceManager, staged, binary 
 	}
 	// The caller owns staging until launch. Afterwards the helper always removes
 	// it, including stop/replace failures. Never truncate the running executable.
+	postStart := ""
+	if manager.kind == "systemd" && cleanLegacy {
+		backup := shellQuote(binary + ".old")
+		binQ := shellQuote(binary)
+		postStart = "; sleep 2; if ! " + control + " is-active --quiet " + serviceName + " && [ -f " + backup + " ]; then cp -f -- " + backup + " " + binQ + " && chmod 0755 " + binQ + " && " + start + "; exit 1; fi"
+	}
 	return "trap " + shellQuote("rm -f -- "+shellQuote(staged)) + " EXIT; sleep 1; " + stop + " || exit $?; " + legacy +
-		"if [ ! -d " + shellQuote(binary) + " ] && mv -f -- " + shellQuote(staged) + " " + shellQuote(binary) + "; then " + start + "; else status=$?; " + start + "; exit \"$status\"; fi"
+		"if [ ! -d " + shellQuote(binary) + " ] && mv -f -- " + shellQuote(staged) + " " + shellQuote(binary) + "; then " + start + postStart + "; else status=$?; " + start + "; exit \"$status\"; fi"
 }
 
 // Copy to a unique file on the destination filesystem, then let the caller

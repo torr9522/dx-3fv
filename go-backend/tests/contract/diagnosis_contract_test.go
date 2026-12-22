@@ -184,8 +184,9 @@ func TestDiagnosisChainCoverageContracts(t *testing.T) {
 			}
 		}
 
-		if !hasEntry || !hasChain || !hasExit {
-			t.Fatalf("expected entry/chain/exit groups, got entry=%v chain=%v exit=%v", hasEntry, hasChain, hasExit)
+		// DX3FV-0231: Default tunnels without explicit probe_target_host must not inject legacy exit->www.bing.com probes.
+		if !hasEntry || !hasChain || hasExit {
+			t.Fatalf("expected entry=true chain=true exit=false (no default Bing probe), got entry=%v chain=%v exit=%v", hasEntry, hasChain, hasExit)
 		}
 	})
 }

@@ -110,8 +110,8 @@ func TestObservationFromIXDiagnosisUsesOnlyTCPLegs(t *testing.T) {
 		{Protocol: "udp", Leg: "end_to_end", Status: ixProbeFail, Error: "UDP timeout"},
 	}}
 	observation := observationFromIXDiagnosis(result)
-	if observation.result != "pass" || observation.latencyMS != 6 {
-		t.Fatalf("observation = %#v", observation)
+	if observation.result != "pass" || observation.latencyMS != 12 {
+		t.Fatalf("observation = %#v, want summed TCP hop latency 12", observation)
 	}
 }
 
@@ -150,8 +150,11 @@ func TestAutomaticIXRouteProbeDispatchesOnlyTCP(t *testing.T) {
 	if observation.result != "pass" {
 		t.Fatalf("observation = %#v", observation)
 	}
-	if got := len(agent.commandsOfType("TcpPing")); got != 3 {
-		t.Fatalf("TCP commands = %d, want 3 full-chain legs", got)
+	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
+		t.Fatalf("TCP commands = %d, want 2 real-network-hop legs (no loopback)", got)
+	}
+	if observation.latencyMS != 10.0 {
+		t.Fatalf("estimated chain latency = %v, want 10.0 (sum of 5+5ms hops)", observation.latencyMS)
 	}
 	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
 		t.Fatal("automatic IX route health dispatched UDP/Echo work")
@@ -272,8 +275,8 @@ func TestAutomaticTunnelProbeSkipsUDPTransportProbeAndUsesTCPBusinessPath(t *tes
 	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
 		t.Fatal("automatic tunnel health dispatched UDP/Echo work")
 	}
-	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
-		t.Fatalf("TCP commands = %d, want landing segment plus actual business entry", got)
+	if got := len(agent.commandsOfType("TcpPing")); got != 1 {
+		t.Fatalf("TCP commands = %d, want 1 real-network landing hop (no loopback entry dial)", got)
 	}
 }
 

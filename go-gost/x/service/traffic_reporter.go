@@ -1,6 +1,8 @@
 package service
 
 import (
+	"os"
+	"errors"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -156,20 +158,82 @@ func prioritizeURLs(urls []string, preferred string) []string {
 	return ordered
 }
 
+
+func sanitizeReportURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := u.Query()
+	changed := false
+	for _, key := range []string{"secret", "token", "password"} {
+		if q.Get(key) != "" {
+			q.Set(key, "***")
+			changed = true
+		}
+	}
+	if changed {
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func isVerboseTrafficLogEnabled() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("DX3FV_VERBOSE_LOG")))
+	return raw == "1" || raw == "true" || raw == "yes"
+}
+
+func sanitizeReportError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		safeInner := sanitizeReportError(urlErr.Err)
+		return fmt.Sprintf("%s %q: %s", urlErr.Op, sanitizeReportURL(urlErr.URL), safeInner)
+	}
+	msg := err.Error()
+	for _, key := range []string{"secret=", "token=", "password="} {
+		for {
+			idx := strings.Index(msg, key)
+			if idx < 0 {
+				break
+			}
+			valStart := idx + len(key)
+			valEnd := valStart
+			for valEnd < len(msg) && msg[valEnd] != '&' && msg[valEnd] != '"' && msg[valEnd] != '\'' && msg[valEnd] != ' ' && msg[valEnd] != ')' && msg[valEnd] != '}' {
+				valEnd++
+			}
+			val := msg[valStart:valEnd]
+			if val == "***" || val == "%2A%2A%2A" {
+				// Avoid infinite loop: scan remainder after this masked token.
+				prefix := msg[:valEnd]
+				suffix := sanitizeReportError(errors.New(msg[valEnd:]))
+				return prefix + suffix
+			}
+			msg = msg[:valStart] + "***" + msg[valEnd:]
+		}
+	}
+	return msg
+}
+
 func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte, userAgent string, timeout time.Duration, preferred *string, headers map[string]string) (bool, error) {
 	if len(urls) == 0 {
 		return false, fmt.Errorf("上报URL未设置")
 	}
 
 	orderedURLs := prioritizeURLs(urls, loadPreferredURL(preferred))
+	verbose := isVerboseTrafficLogEnabled()
 
 	var errs []string
 	for i, targetURL := range orderedURLs {
+		safeURL := sanitizeReportURL(targetURL)
 		req, err := http.NewRequest("POST", targetURL, bytes.NewBuffer(requestBody))
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s => 创建请求失败: %v", targetURL, err))
-			if i < len(orderedURLs)-1 {
-				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 创建请求失败: %v\n", targetURL, err)
+			safeErr := sanitizeReportError(err)
+			errs = append(errs, fmt.Sprintf("%s => 创建请求失败: %s", safeURL, safeErr))
+			if verbose && i < len(orderedURLs)-1 {
+				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 创建请求失败: %s\n", safeURL, safeErr)
 			}
 			continue
 		}
@@ -184,9 +248,10 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 
 		resp, err := reportDo(ctx, req, timeout)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s => 请求失败: %v", targetURL, err))
-			if i < len(orderedURLs)-1 {
-				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 请求失败: %v\n", targetURL, err)
+			safeErr := sanitizeReportError(err)
+			errs = append(errs, fmt.Sprintf("%s => 请求失败: %s", safeURL, safeErr))
+			if verbose && i < len(orderedURLs)-1 {
+				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 请求失败: %s\n", safeURL, safeErr)
 			}
 			continue
 		}
@@ -195,17 +260,18 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 		_, readErr := responseBytes.ReadFrom(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
-			errs = append(errs, fmt.Sprintf("%s => 读取响应失败: %v", targetURL, readErr))
-			if i < len(orderedURLs)-1 {
-				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 读取响应失败: %v\n", targetURL, readErr)
+			safeErr := sanitizeReportError(readErr)
+			errs = append(errs, fmt.Sprintf("%s => 读取响应失败: %s", safeURL, safeErr))
+			if verbose && i < len(orderedURLs)-1 {
+				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 读取响应失败: %s\n", safeURL, safeErr)
 			}
 			continue
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			errs = append(errs, fmt.Sprintf("%s => HTTP响应错误: %d %s", targetURL, resp.StatusCode, resp.Status))
-			if i < len(orderedURLs)-1 {
-				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => HTTP响应错误: %d %s\n", targetURL, resp.StatusCode, resp.Status)
+			errs = append(errs, fmt.Sprintf("%s => HTTP响应错误: %d %s", safeURL, resp.StatusCode, resp.Status))
+			if verbose && i < len(orderedURLs)-1 {
+				fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => HTTP响应错误: %d %s\n", safeURL, resp.StatusCode, resp.Status)
 			}
 			continue
 		}
@@ -213,15 +279,15 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 		responseText := strings.TrimSpace(responseBytes.String())
 		if responseText == "ok" {
 			if i > 0 {
-				fmt.Printf("↪️ HTTP上报已自动回退到: %s\n", targetURL)
+				fmt.Printf("↪️ HTTP上报已自动回退到: %s\n", safeURL)
 			}
 			storePreferredURL(preferred, targetURL)
 			return true, nil
 		}
 
-		errs = append(errs, fmt.Sprintf("%s => 服务器响应: %s (期望: ok)", targetURL, responseText))
-		if i < len(orderedURLs)-1 {
-			fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 服务器响应: %s (期望: ok)\n", targetURL, responseText)
+		errs = append(errs, fmt.Sprintf("%s => 服务器响应: %s (期望: ok)", safeURL, responseText))
+		if verbose && i < len(orderedURLs)-1 {
+			fmt.Printf("⚠️ HTTP上报尝试失败，准备回退: %s => 服务器响应: %s (期望: ok)\n", safeURL, responseText)
 		}
 	}
 
@@ -267,6 +333,9 @@ func sendBatchTrafficReport(ctx context.Context, reportID string, reportCreatedA
 	headers := map[string]string{"X-DX3FV-Flow-Report-ID": reportID}
 	if reportCreatedAt > 0 {
 		headers["X-DX3FV-Flow-Report-Created-At"] = strconv.FormatInt(reportCreatedAt, 10)
+	}
+	if reportID != "" {
+		headers["X-DX3FV-Flow-Sent-At"] = strconv.FormatInt(time.Now().UnixMilli(), 10)
 	}
 	return postJSONWithFallback(
 		ctx,

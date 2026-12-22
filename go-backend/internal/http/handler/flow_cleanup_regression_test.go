@@ -291,22 +291,24 @@ func TestSharedForwardCleanupQueryFailurePreservesServices(t *testing.T) {
 	for _, mode := range []string{"single", "batch", "config"} {
 		for _, failure := range []string{"forward", "peer_share_runtime"} {
 			t.Run(mode+"/"+failure, func(t *testing.T) {
-				a := newCleanupAgent(t)
+				var armed atomic.Bool
+				var injected atomic.Int32
 				// Fail only the ownership lookup; leave node lookup and WebSocket
 				// delivery functional so an erroneous delete remains observable.
-				callback := "test:cleanup-query-failure"
-				var injected atomic.Int32
-				if err := a.h.repo.DB().Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == failure {
-						injected.Add(1)
-						tx.AddError(errors.New("injected ownership query failure"))
+				a := newCleanupAgent(t, func(r *repo.Repository) {
+					if err := r.DB().Callback().Query().Before("gorm:query").Register("test:cleanup-query-failure", func(tx *gorm.DB) {
+						if armed.Load() && tx.Statement.Table == failure {
+							injected.Add(1)
+							tx.AddError(errors.New("injected ownership query failure"))
+						}
+					}); err != nil {
+						t.Fatal(err)
 					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = a.h.repo.DB().Callback().Query().Remove(callback) })
+				})
+				armed.Store(true)
 				runCleanupPath(a.h, mode, []string{"70_1_0_tcp"})
 				a.probe(t)
+				armed.Store(false)
 				if injected.Load() == 0 {
 					t.Fatal("test did not inject the expected query failure")
 				}

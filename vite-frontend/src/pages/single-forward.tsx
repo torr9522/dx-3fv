@@ -1,3 +1,6 @@
+import { SpeedtestModal } from "@/components/speedtest/SpeedtestCenter";
+import { useLocalStorageState } from "@/hooks/use-local-storage-state";
+import { compareByCreatedTimeAsc, pruneCollapsedGroupMap, type CollapsedGroupMap } from "@/utils/group-collapse-storage";
 import type {
   ForwardApiItem,
   ForwardPageGroupApiItem,
@@ -33,6 +36,7 @@ import {
   updateForwardPageGroup,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { filterEntryNodes, NO_ENTRY_NODES_HINT } from "@/utils/node-role";
 import { CopyableEntryValue } from "@/components/copyable-entry-value";
 import { BusinessHealthSummary } from "@/components/business-health-summary";
 import { LandingTargetFields } from "@/components/landing-target-fields";
@@ -55,7 +59,15 @@ import {
   validateLandingTargets,
 } from "@/pages/forward/landing-target";
 import { formatTraffic } from "@/utils/traffic";
-import { getBusinessStatusDisplay } from "@/utils/status-display";
+import {
+  formatTrafficLimitGb,
+  parseTrafficLimitGbInput,
+  trafficLimitBytesToGbInput,
+} from "@/utils/traffic-limit";
+import {
+  getBusinessStatusDisplay,
+  getRuntimeStatusDisplay,
+} from "@/utils/status-display";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import {
   getNodePublicEntryAddress,
@@ -86,6 +98,7 @@ interface FormState {
   name: string;
   entryNodeId: number | null;
   inPort: number | null;
+  trafficLimitGb: string;
   landingTargets: LandingTarget[];
   protocol: ForwardProtocol;
 }
@@ -95,17 +108,20 @@ const emptyForm = (): FormState => ({
   name: "",
   entryNodeId: null,
   inPort: null,
+  trafficLimitGb: "",
   landingTargets: [emptyLandingTarget()],
-  protocol: "tcp",
+  protocol: "tcp+udp",
 });
 
 const normalizeDirectForward = (item: ForwardApiItem): DirectForward => ({
   ...item,
   entryNodeId: Number(item.entryNodeId || 0),
   protocol:
-    item.protocol === "udp" || item.protocol === "tcp+udp"
+    item.protocol === "tcp" ||
+    item.protocol === "udp" ||
+    item.protocol === "tcp+udp"
       ? item.protocol
-      : "tcp",
+      : "tcp+udp",
 });
 
 export default function SingleForwardPage() {
@@ -130,17 +146,31 @@ export default function SingleForwardPage() {
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [resetItem, setResetItem] = useState<DirectForward | null>(null);
   const [resettingFlow, setResettingFlow] = useState(false);
+  const [deleteItem, setDeleteItem] = useState<DirectForward | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
   const [groupScopeId, setGroupScopeId] = useState<number | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<
-    Record<number, boolean>
-  >({});
+  const [collapsedGroups, setCollapsedGroups] =
+    useLocalStorageState<CollapsedGroupMap>(
+      "dx3fv-single-forward-collapsed-groups",
+      {},
+    );
+  useEffect(() => {
+    if (groups.length > 0) {
+      setCollapsedGroups((prev) =>
+        pruneCollapsedGroupMap(prev, groups.map((g) => g.id)),
+      );
+    }
+  }, [groups, setCollapsedGroups]);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupForm, setGroupForm] = useState({
     id: 0,
     name: "",
     entryNodeId: 0,
+    protocol: "tcp+udp" as ForwardProtocol | "",
+    businessCount: 0,
   });
+  const [speedtestNodeId, setSpeedtestNodeId] = useState<number | null>(null);
   const [deleteGroup, setDeleteGroup] =
     useState<ForwardPageGroupApiItem | null>(null);
 
@@ -160,14 +190,20 @@ export default function SingleForwardPage() {
 
         return {
           id: `${result.nodeId}-${result.targetIp}-${result.targetPort || 0}-${index}`,
-          section: "入口到落地",
-          path: result.description,
-          target: `${result.targetIp}:${result.targetPort || "-"}`,
+          section: result.section || "目标连接",
+          path:
+            result.fromLabel && result.toLabel
+              ? `${result.fromLabel} → ${result.toLabel}`
+              : result.description,
+          target:
+            result.target || `${result.targetIp}:${result.targetPort || "-"}`,
           protocol: result.protocol || "tcp",
-          method: result.method || "tcp_connect",
           status,
           latencyMs: status === "PASS" ? result.averageTime : undefined,
-          packetLoss: status === "PASS" ? result.packetLoss : undefined,
+          failureRate: result.failureRate ?? result.packetLoss,
+          successCount: result.successCount,
+          totalCount: result.totalCount,
+          quality: result.quality,
           message: result.message,
         };
       }),
@@ -216,10 +252,17 @@ export default function SingleForwardPage() {
 
   const openCreate = (group?: ForwardPageGroupApiItem) => {
     setGroupScopeId(group?.id || null);
+    const inheritedProtocol =
+      group?.protocol === "tcp" ||
+      group?.protocol === "udp" ||
+      group?.protocol === "tcp+udp"
+        ? group.protocol
+        : emptyForm().protocol;
     setForm({
       ...emptyForm(),
       groupId: group?.id || null,
       entryNodeId: group?.entryNodeId || null,
+      protocol: inheritedProtocol,
     });
     setErrors({});
     setLandingErrors([]);
@@ -238,6 +281,7 @@ export default function SingleForwardPage() {
       name: item.name,
       entryNodeId: item.entryNodeId,
       inPort: item.inPort || null,
+      trafficLimitGb: trafficLimitBytesToGbInput(Number(item.trafficLimitBytes || 0)),
       landingTargets: parseLandingTargets(item.remoteAddr || ""),
       protocol: item.protocol,
     });
@@ -257,6 +301,10 @@ export default function SingleForwardPage() {
     if (form.inPort !== null && (form.inPort < 1 || form.inPort > 65535)) {
       next.inPort = "入口端口必须为 1-65535";
     }
+    const parsedLimit = parseTrafficLimitGbInput(form.trafficLimitGb);
+    if (parsedLimit.error) {
+      next.trafficLimitGb = parsedLimit.error;
+    }
     const targetValidation = validateLandingTargets(form.landingTargets);
 
     setLandingErrors(targetValidation.fieldErrors);
@@ -268,6 +316,14 @@ export default function SingleForwardPage() {
 
   const submit = async () => {
     if (!validate()) return;
+    const selectedGroup = groups.find((g) => g.id === form.groupId);
+    const effectiveProtocol: ForwardProtocol =
+      selectedGroup?.protocol === "tcp" ||
+      selectedGroup?.protocol === "udp" ||
+      selectedGroup?.protocol === "tcp+udp"
+        ? selectedGroup.protocol
+        : form.protocol;
+
     setSaving(true);
     try {
       const payload = {
@@ -278,7 +334,8 @@ export default function SingleForwardPage() {
         entryNodeId: form.entryNodeId || undefined,
         inPort: form.inPort,
         remoteAddr: formatLandingTargets(form.landingTargets),
-        protocol: form.protocol,
+        trafficLimitGb: parseTrafficLimitGbInput(form.trafficLimitGb).value,
+        protocol: effectiveProtocol,
         strategy: "fifo",
       };
       const result = form.id
@@ -303,11 +360,17 @@ export default function SingleForwardPage() {
       ...current,
       groupId: group?.id || null,
       entryNodeId: group?.entryNodeId || null,
+      protocol:
+        group?.protocol === "tcp" ||
+        group?.protocol === "udp" ||
+        group?.protocol === "tcp+udp"
+          ? group.protocol
+          : current.protocol,
     }));
   };
 
   const openNewGroup = () => {
-    setGroupForm({ id: 0, name: "", entryNodeId: 0 });
+    setGroupForm({ id: 0, name: "", entryNodeId: 0, protocol: "tcp+udp", businessCount: 0 });
     setGroupModalOpen(true);
   };
 
@@ -316,6 +379,8 @@ export default function SingleForwardPage() {
       id: group.id,
       name: group.name,
       entryNodeId: group.entryNodeId,
+      protocol: (group.protocol as ForwardProtocol | "") || "",
+      businessCount: group.businessCount || 0,
     });
     setGroupModalOpen(true);
   };
@@ -328,11 +393,18 @@ export default function SingleForwardPage() {
     }
     setGroupSaving(true);
     const result = groupForm.id
-      ? await updateForwardPageGroup(groupForm.id, groupForm.name.trim())
+      ? await updateForwardPageGroup(
+          groupForm.id,
+          groupForm.name.trim(),
+          groupForm.businessCount === 0 && groupForm.protocol
+            ? groupForm.protocol
+            : undefined,
+        )
       : await createForwardPageGroup({
           kind: "single",
           name: groupForm.name.trim(),
           entryNodeId: groupForm.entryNodeId,
+          protocol: groupForm.protocol || "tcp+udp",
         });
 
     setGroupSaving(false);
@@ -392,17 +464,23 @@ export default function SingleForwardPage() {
     await load();
   };
 
-  const remove = async (item: DirectForward) => {
-    if (!window.confirm(`确认删除单端口转发“${item.name}”？`)) return;
-    const result = await deleteForward(item.id);
+  const confirmDelete = async () => {
+    if (!deleteItem) return;
+    setDeletingItem(true);
+    try {
+      const result = await deleteForward(deleteItem.id);
 
-    if (result.code !== 0) {
-      toast.error(result.msg || "删除失败");
+      if (result.code !== 0) {
+        toast.error(result.msg || "删除失败");
 
-      return;
+        return;
+      }
+      toast.success("删除成功");
+      setDeleteItem(null);
+      await load();
+    } finally {
+      setDeletingItem(false);
     }
-    toast.success("删除成功");
-    await load();
   };
 
   const confirmResetFlow = async () => {
@@ -465,8 +543,8 @@ export default function SingleForwardPage() {
         ) : (
           <div className="space-y-4">
             {groups.map((group) => {
-              const groupItems = itemsByGroup.get(group.id) || [];
-              const collapsed = Boolean(collapsedGroups[group.id]);
+              const groupItems = itemsByGroup.get(group.id) || [].sort(compareByCreatedTimeAsc);
+              const collapsed = Boolean(collapsedGroups[String(group.id)]);
 
               return (
                 <ForwardGroupContainer
@@ -476,15 +554,22 @@ export default function SingleForwardPage() {
                   description={`前置入口：${group.entryNodeName || `Node #${group.entryNodeId}`}`}
                   name={group.name}
                   statusColor={group.status === 1 ? "success" : "default"}
-                  statusText={group.status === 1 ? "路径已启用" : "路径已停用"}
+                  statusText={group.status === 1 ? "已启用" : "已停用"}
+                  speedtestLabel="主机测速"
+                  onSpeedtest={() => setSpeedtestNodeId(group.entryNodeId)}
                   onAddBusiness={() => openCreate(group)}
                   onDelete={() => setDeleteGroup(group)}
                   onEdit={() => openEditGroup(group)}
                   onToggle={() =>
-                    setCollapsedGroups((current) => ({
-                      ...current,
-                      [group.id]: !collapsed,
-                    }))
+                    setCollapsedGroups((current) => {
+                      const key = String(group.id);
+                      if (current[key]) {
+                        const next = { ...current };
+                        delete next[key];
+                        return next;
+                      }
+                      return { ...current, [key]: true };
+                    })
                   }
                 >
                   <ForwardBusinessList emptyText="当前路径还没有业务">
@@ -492,6 +577,13 @@ export default function SingleForwardPage() {
                       ? groupItems.map((item) => {
                           const businessStatus = getBusinessStatusDisplay(
                             item.status,
+                          );
+                          const runtimeStatus = getRuntimeStatusDisplay(
+                            item.serviceRunning === false
+                              ? "stopped"
+                              : item.status === 1
+                                ? "running"
+                                : "stopped",
                           );
 
                           return (
@@ -503,6 +595,7 @@ export default function SingleForwardPage() {
                                     isIconOnly
                                     aria-label="诊断"
                                     size="sm"
+                                    title="诊断"
                                     variant="light"
                                     onPress={() => void runDiagnosis(item)}
                                   >
@@ -512,6 +605,7 @@ export default function SingleForwardPage() {
                                     isIconOnly
                                     aria-label="编辑"
                                     size="sm"
+                                    title="编辑"
                                     variant="light"
                                     onPress={() => openEdit(item)}
                                   >
@@ -523,6 +617,7 @@ export default function SingleForwardPage() {
                                       item.status === 1 ? "停用" : "启用"
                                     }
                                     size="sm"
+                                    title={item.status === 1 ? "停用" : "启用"}
                                     variant="light"
                                     onPress={() => void toggle(item)}
                                   >
@@ -537,22 +632,20 @@ export default function SingleForwardPage() {
                                     aria-label="删除"
                                     color="danger"
                                     size="sm"
+                                    title="删除"
                                     variant="light"
-                                    onPress={() => void remove(item)}
+                                    onPress={() => setDeleteItem(item)}
                                   >
                                     <Trash2 className="h-4 w-4" />
                                   </Button>
                                 </>
                               }
                               identity={
-                                <>
-                                  <div className="break-words font-medium">
+                                <div className="min-w-0 text-left">
+                                  <div className="break-words font-medium text-foreground">
                                     {item.name}
                                   </div>
-                                  <div className="mt-1 flex flex-wrap gap-1">
-                                    <Chip size="sm" variant="bordered">
-                                      {item.protocol.toUpperCase()}
-                                    </Chip>
+                                  <div className="mt-1.5 flex flex-wrap items-center justify-start gap-1.5">
                                     <Chip
                                       color={businessStatus.color}
                                       size="sm"
@@ -560,8 +653,18 @@ export default function SingleForwardPage() {
                                     >
                                       业务状态：{businessStatus.text}
                                     </Chip>
+                                    <Chip
+                                      color={runtimeStatus.color}
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      运行状态：{runtimeStatus.text}
+                                    </Chip>
+                                    <Chip size="sm" variant="bordered">
+                                      {item.protocol.toUpperCase()}
+                                    </Chip>
                                   </div>
-                                </>
+                                </div>
                               }
                               route={
                                 <div className="text-sm">
@@ -594,7 +697,19 @@ export default function SingleForwardPage() {
                                       Number(item.inFlow || 0) +
                                         Number(item.outFlow || 0),
                                     )}
+                                    {Number(item.trafficLimitBytes || 0) > 0 && (
+                                      <span className="ml-1 text-xs text-default-500">
+                                        / {formatTrafficLimitGb(Number(item.trafficLimitBytes || 0))}
+                                      </span>
+                                    )}
                                   </div>
+                                  {item.limitPaused === 1 && (
+                                    <div className="mt-1">
+                                      <Chip color="danger" size="sm" variant="flat">
+                                        流量已达上限
+                                      </Chip>
+                                    </div>
+                                  )}
                                   <Button
                                     className="mt-1 h-7 min-w-0 px-2 text-xs"
                                     isDisabled={
@@ -614,6 +729,7 @@ export default function SingleForwardPage() {
                                   <div className="mt-2">
                                     <BusinessHealthSummary
                                       compact
+                                      enabled={item.status === 1}
                                       health={healthByID.get(item.id)}
                                     />
                                   </div>
@@ -640,36 +756,56 @@ export default function SingleForwardPage() {
       >
         <ModalContent>
           <ModalHeader>
-            {form.id ? "编辑单端口转发" : "新增单端口转发"}
+            {form.id ? "编辑单端口业务" : "新增单端口业务"}
           </ModalHeader>
-          <ModalBody className="gap-4">
+          <ModalBody className="space-y-4">
+            {Boolean(groupScopeId) || Boolean(form.id) ? (() => {
+              const boundGroup = groups.find(
+                (g) => g.id === form.groupId || (!form.groupId && g.entryNodeId === form.entryNodeId),
+              );
+              return (
+                <div
+                  className="rounded-lg border border-divider bg-default-50/70 px-3 py-2"
+                  data-testid="scoped-single-group"
+                >
+                  <div className="text-xs text-default-500">当前路径</div>
+                  <div className="mt-0.5 text-sm font-medium text-foreground">
+                    {boundGroup
+                      ? `${boundGroup.name}（${boundGroup.entryNodeName}）`
+                      : `前置入口 #${form.entryNodeId || "-"}`}
+                  </div>
+                </div>
+              );
+            })() : (
+              <Select
+                errorMessage={errors.groupId}
+                isInvalid={Boolean(errors.groupId)}
+                label="当前路径分组"
+                placeholder="请选择所属单端口分组"
+                selectedKeys={form.groupId ? [String(form.groupId)] : []}
+                variant="bordered"
+                onSelectionChange={(keys) =>
+                  selectBusinessGroup(Number(Array.from(keys)[0] || 0))
+                }
+              >
+                {groups.map((group) => (
+                  <SelectItem key={String(group.id)} textValue={group.name}>
+                    {group.name}（{group.entryNodeName}）
+                  </SelectItem>
+                ))}
+              </Select>
+            )}
             <Input
               errorMessage={errors.name}
               isInvalid={Boolean(errors.name)}
-              label="规则名称"
+              label="业务名称"
+              placeholder="请输入业务名称"
               value={form.name}
               variant="bordered"
               onChange={(event) =>
                 setForm((current) => ({ ...current, name: event.target.value }))
               }
             />
-            <Select
-              errorMessage={errors.groupId}
-              isDisabled={Boolean(groupScopeId) || Boolean(form.id)}
-              isInvalid={Boolean(errors.groupId)}
-              label="业务分组"
-              selectedKeys={form.groupId ? [String(form.groupId)] : []}
-              variant="bordered"
-              onSelectionChange={(keys) =>
-                selectBusinessGroup(Number(Array.from(keys)[0] || 0))
-              }
-            >
-              {groups.map((group) => (
-                <SelectItem key={String(group.id)} textValue={group.name}>
-                  {group.name}（{group.entryNodeName}）
-                </SelectItem>
-              ))}
-            </Select>
             <Input
               description="留空随机分配 10000-65535 可用端口；手动填写可使用节点范围内的其他空闲端口"
               errorMessage={errors.inPort}
@@ -695,21 +831,53 @@ export default function SingleForwardPage() {
                 setForm((current) => ({ ...current, landingTargets }))
               }
             />
-            <Select
-              label="协议"
-              selectedKeys={[form.protocol]}
+            <Input
+              description="留空或 0 表示不限制；支持小数（如 0.5），按累计上行+下行触发单业务自动暂停"
+              errorMessage={errors.trafficLimitGb}
+              isInvalid={Boolean(errors.trafficLimitGb)}
+              label="流量限制（GB）"
+              placeholder="不限制"
+              type="number"
+              value={form.trafficLimitGb}
               variant="bordered"
-              onSelectionChange={(keys) =>
+              onChange={(event) =>
                 setForm((current) => ({
                   ...current,
-                  protocol: String(Array.from(keys)[0]) as ForwardProtocol,
+                  trafficLimitGb: event.target.value,
                 }))
               }
-            >
-              <SelectItem key="tcp">TCP</SelectItem>
-              <SelectItem key="udp">UDP</SelectItem>
-              <SelectItem key="tcp+udp">TCP+UDP</SelectItem>
-            </Select>
+            />
+            {(() => {
+              const boundGroup = groups.find(
+                (g) => g.id === form.groupId || (!form.groupId && g.entryNodeId === form.entryNodeId),
+              );
+              const lockedProto = boundGroup?.protocol?.trim();
+              if (lockedProto) {
+                return (
+                  <div className="rounded-lg border border-default-200 bg-default-50 px-3 py-2 text-xs text-default-600">
+                    <span className="font-medium text-default-700">业务协议：</span>
+                    <span>{lockedProto.toUpperCase()}（沿用所属分组协议，不可在业务内单独更改）</span>
+                  </div>
+                );
+              }
+              return (
+                <Select
+                  label="协议"
+                  selectedKeys={[form.protocol]}
+                  variant="bordered"
+                  onSelectionChange={(keys) =>
+                    setForm((current) => ({
+                      ...current,
+                      protocol: String(Array.from(keys)[0]) as ForwardProtocol,
+                    }))
+                  }
+                >
+                  <SelectItem key="tcp">TCP</SelectItem>
+                  <SelectItem key="tcp+udp">TCP+UDP</SelectItem>
+                  <SelectItem key="udp">UDP</SelectItem>
+                </Select>
+              );
+            })()}
           </ModalBody>
           <ModalFooter>
             <Button variant="light" onPress={() => setModalOpen(false)}>
@@ -720,7 +888,7 @@ export default function SingleForwardPage() {
               isLoading={saving}
               onPress={() => void submit()}
             >
-              {form.id ? "保存修改" : "创建规则"}
+              {form.id ? "保存修改" : "创建业务"}
             </Button>
           </ModalFooter>
         </ModalContent>
@@ -748,33 +916,104 @@ export default function SingleForwardPage() {
                 }))
               }
             />
-            {!groupForm.id && (
-              <Select
-                label="前置入口"
-                selectedKeys={
-                  groupForm.entryNodeId ? [String(groupForm.entryNodeId)] : []
-                }
-                variant="bordered"
-                onSelectionChange={(keys) =>
-                  setGroupForm((current) => ({
-                    ...current,
-                    entryNodeId: Number(Array.from(keys)[0] || 0),
-                  }))
-                }
-              >
-                {nodes
-                  .filter(
-                    (node) =>
-                      !groups.some((group) => group.entryNodeId === node.id),
-                  )
-                  .map((node) => (
+            {!groupForm.id && (() => {
+              const entryCandidates = filterEntryNodes(nodes);
+              const selectedProtocol = (groupForm.protocol || "tcp+udp").toLowerCase().trim();
+              const availableEntries = entryCandidates.filter(
+                (node) =>
+                  !groups.some(
+                    (group) =>
+                      group.entryNodeId === node.id &&
+                      (group.protocol || "").toLowerCase().trim() === selectedProtocol,
+                  ),
+              );
+              if (entryCandidates.length === 0) {
+                return (
+                  <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2.5 text-xs text-warning-800">
+                    {NO_ENTRY_NODES_HINT}
+                  </div>
+                );
+              }
+              return (
+                <Select
+                  description={
+                    availableEntries.length === 0
+                      ? "当前所选协议下所有前置入口节点均已创建分组，可切换下方「分组业务协议」"
+                      : "仅展示角色为「前置入口」且当前协议下未建组的节点"
+                  }
+                  isDisabled={availableEntries.length === 0}
+                  label="前置入口"
+                  placeholder={
+                    availableEntries.length === 0
+                      ? "当前协议下暂无可分配的前置入口节点"
+                      : "请选择前置入口节点"
+                  }
+                  selectedKeys={
+                    groupForm.entryNodeId ? [String(groupForm.entryNodeId)] : []
+                  }
+                  variant="bordered"
+                  onSelectionChange={(keys) =>
+                    setGroupForm((current) => ({
+                      ...current,
+                      entryNodeId: Number(Array.from(keys)[0] || 0),
+                    }))
+                  }
+                >
+                  {availableEntries.map((node) => (
                     <SelectItem key={String(node.id)} textValue={node.name}>
                       {node.name}
                     </SelectItem>
                   ))}
+                </Select>
+              );
+            })()}
+          </ModalBody>
+          <div className="px-6 pb-2">
+            {groupForm.id > 0 && groupForm.businessCount > 0 ? (
+              <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                <div className="font-medium">
+                  分组协议：{(groupForm.protocol || "历史混合").toUpperCase()}（已锁定）
+                </div>
+                <div className="mt-0.5">
+                  当前分组下已有业务，不能直接修改协议。如需使用其他协议，请创建新的分组。
+                </div>
+              </div>
+            ) : (
+              <Select
+                label="分组业务协议"
+                selectedKeys={[groupForm.protocol || "tcp+udp"]}
+                variant="bordered"
+                onSelectionChange={(keys) => {
+                  const nextProtocol = String(Array.from(keys)[0] || "tcp+udp") as ForwardProtocol;
+                  const normNext = nextProtocol.toLowerCase().trim();
+                  const nextAvailable = filterEntryNodes(nodes).filter(
+                    (node) =>
+                      !groups.some(
+                        (group) =>
+                          group.entryNodeId === node.id &&
+                          (group.protocol || "").toLowerCase().trim() === normNext,
+                      ),
+                  );
+                  setGroupForm((current) => {
+                    const keepCurrent =
+                      current.id > 0 ||
+                      nextAvailable.some((node) => node.id === current.entryNodeId);
+                    return {
+                      ...current,
+                      protocol: nextProtocol,
+                      entryNodeId: keepCurrent
+                        ? current.entryNodeId
+                        : (nextAvailable[0]?.id ?? 0),
+                    };
+                  });
+                }}
+              >
+                <SelectItem key="tcp">TCP</SelectItem>
+                <SelectItem key="tcp+udp">TCP+UDP</SelectItem>
+                <SelectItem key="udp">UDP</SelectItem>
               </Select>
             )}
-          </ModalBody>
+          </div>
           <ModalFooter>
             <Button variant="light" onPress={() => setGroupModalOpen(false)}>
               取消
@@ -871,10 +1110,16 @@ export default function SingleForwardPage() {
           <ModalBody>
             <DiagnosisResultView
               businessType="单端口转发"
+              estimatedLatencyMs={diagnosis?.estimatedLatencyMs}
+              faultLocation={diagnosis?.faultLocation}
+              faultReason={diagnosis?.faultReason}
               items={diagnosisItems}
               loading={diagnosisLoading}
               measuredAt={diagnosis?.timestamp}
+              notApplicableMessage={diagnosis?.message}
+              overallStatus={diagnosis?.overallStatus}
               ruleName={diagnosisItem?.name || "-"}
+              tcpNotApplicable={Boolean(diagnosis?.tcpNotApplicable)}
             />
           </ModalBody>
           <ModalFooter>
@@ -893,6 +1138,49 @@ export default function SingleForwardPage() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+      <Modal
+        isOpen={Boolean(deleteItem)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && !deletingItem) setDeleteItem(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>确认删除单端口业务</ModalHeader>
+          <ModalBody>
+            <p className="text-sm text-default-600">
+              确定要删除单端口转发「{deleteItem?.name}」（入口端口{" "}
+              {deleteItem?.inPort || "-"}）吗？
+            </p>
+            <p className="text-xs text-danger">
+              影响范围：将立即停止该入口端口监听并释放端口资源，其他线路不受影响，删除后无法恢复。
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={deletingItem}
+              variant="light"
+              onPress={() => setDeleteItem(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="danger"
+              isLoading={deletingItem}
+              onPress={() => void confirmDelete()}
+            >
+              确认删除
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+          <SpeedtestModal
+        initialSourceNodeId={speedtestNodeId ?? undefined}
+        isOpen={speedtestNodeId !== null}
+        title="前置主机测速（仅测自有主机间，不含海外落地）"
+        onClose={() => setSpeedtestNodeId(null)}
+      />
     </AnimatedPage>
   );
 }

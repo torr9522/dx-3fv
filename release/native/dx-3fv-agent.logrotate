@@ -1,0 +1,11 @@
+/var/log/dx-3fv-agent/*.log {
+    daily
+    rotate 7
+    maxage 7
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}

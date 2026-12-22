@@ -15,6 +15,7 @@ import {
   type IXPortResourceApiItem,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { filterEntryNodes, filterIXNodes, NO_ENTRY_NODES_HINT, NO_IX_NODES_HINT } from "@/utils/node-role";
 import { PageLoadingState } from "@/components/page-state";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Card, CardBody } from "@/shadcn-bridge/heroui/card";
@@ -41,6 +42,7 @@ import {
 interface NodeOption {
   id: number;
   name: string;
+  role?: string;
 }
 
 const emptyResource = {
@@ -301,21 +303,54 @@ export default function IXPortsPage() {
           <ModalHeader>新增端口池</ModalHeader>
           <ModalBody className="space-y-4">
             <Select
-              label="节点"
-              selectedKeys={poolForm.nodeId ? [String(poolForm.nodeId)] : []}
-              onSelectionChange={(keys) => setPoolForm((form) => ({ ...form, nodeId: Number(Array.from(keys)[0]) }))}
-            >
-              {nodes.map((node) => <SelectItem key={String(node.id)} textValue={node.name}>{node.name}</SelectItem>)}
-            </Select>
-            <Input label="名称" value={poolForm.name} onChange={(event) => setPoolForm((form) => ({ ...form, name: event.target.value }))} />
-            <Select
               label="资源类型"
               selectedKeys={[poolForm.kind]}
-              onSelectionChange={(keys) => setPoolForm((form) => ({ ...form, kind: Array.from(keys)[0] as IXPortPoolApiItem["kind"] }))}
+              onSelectionChange={(keys) =>
+                setPoolForm((form) => ({
+                  ...form,
+                  kind: Array.from(keys)[0] as IXPortPoolApiItem["kind"],
+                  nodeId: 0,
+                }))
+              }
             >
-              <SelectItem key="full">直连节点全端口</SelectItem>
-              <SelectItem key="nat">NAT 映射资源</SelectItem>
+              <SelectItem key="full">直连节点全端口（前置入口）</SelectItem>
+              <SelectItem key="nat">NAT 映射资源（IX 中转）</SelectItem>
             </Select>
+            {(() => {
+              const roleNodes =
+                poolForm.kind === "nat"
+                  ? filterIXNodes(nodes)
+                  : filterEntryNodes(nodes);
+              if (roleNodes.length === 0) {
+                return (
+                  <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                    {poolForm.kind === "nat"
+                      ? NO_IX_NODES_HINT
+                      : NO_ENTRY_NODES_HINT}
+                  </div>
+                );
+              }
+              return (
+                <Select
+                  label={poolForm.kind === "nat" ? "IX 中转节点" : "前置入口节点"}
+                  placeholder="请选择对应角色的节点"
+                  selectedKeys={poolForm.nodeId ? [String(poolForm.nodeId)] : []}
+                  onSelectionChange={(keys) =>
+                    setPoolForm((form) => ({
+                      ...form,
+                      nodeId: Number(Array.from(keys)[0]),
+                    }))
+                  }
+                >
+                  {roleNodes.map((node) => (
+                    <SelectItem key={String(node.id)} textValue={node.name}>
+                      {node.name}
+                    </SelectItem>
+                  ))}
+                </Select>
+              );
+            })()}
+            <Input label="名称" value={poolForm.name} onChange={(event) => setPoolForm((form) => ({ ...form, name: event.target.value }))} />
             {poolForm.kind === "nat" && (
               <div className="grid grid-cols-2 gap-3">
                 <Input label="范围起点" type="number" value={String(poolForm.rangeStart)} onChange={(event) => setPoolForm((form) => ({ ...form, rangeStart: Number(event.target.value) }))} />

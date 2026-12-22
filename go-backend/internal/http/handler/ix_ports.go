@@ -7,6 +7,7 @@ import (
 
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/model"
+	"go-backend/internal/store/repo"
 )
 
 func requireIXPortAdmin(w http.ResponseWriter, r *http.Request) bool {
@@ -40,6 +41,15 @@ func (h *Handler) ixPortPoolCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.EqualFold(strings.TrimSpace(pool.Kind), "full") {
 		pool.RangeStart, pool.RangeEnd = 1, 65535
+		if err := h.validateNodeRoleForSlot(pool.NodeID, repo.NodeRoleEntry); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	} else if strings.EqualFold(strings.TrimSpace(pool.Kind), "nat") {
+		if err := h.validateNodeRoleForSlot(pool.NodeID, repo.NodeRoleIX); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 	}
 	if err := h.repo.CreateIXPortPool(&pool); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))

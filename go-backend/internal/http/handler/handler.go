@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go-backend/internal/auth"
@@ -47,10 +48,13 @@ type Handler struct {
 	peerResourceMu sync.Mutex
 	captchaMu      sync.Mutex
 	captchaTokens  map[string]int64
+	loginRateMu    sync.Mutex
+	loginFailures  map[string][]time.Time
 	passkeyMu      sync.Mutex
 	passkeyPending map[string]passkeyCeremony
 
 	jobsMu              sync.Mutex
+	jobsCtx             context.Context
 	jobsCancel          context.CancelFunc
 	jobsStarted         bool
 	livenessInitialized bool
@@ -59,15 +63,32 @@ type Handler struct {
 	licenseValidationMu sync.Mutex
 
 	upgradeMu                   sync.Mutex
+	agentCacheMu                sync.Mutex
+	agentCacheDir               string
+	nodeUpgradeInFlight         map[int64]string
 	systemUpgradeMu             sync.Mutex
 	pendingUpgradeRedeploy      map[int64]struct{}
 	nodeOnlineRedeployAt        map[int64]time.Time
 	nodeOnlineRedeployQueued    map[int64]struct{}
 	nodeOnlineRedeploying       map[int64]struct{}
-	nodeLocalRuntimeRetryQueued map[int64]struct{}
+	nodeLocalRuntimeRetryQueued  map[int64]struct{}
+	nodeLocalRuntimeRetryAttempt map[int64]int
 
 	qualityProber *tunnelQualityProber
 	bestExit      *bestExitManager
+	speedtestMgr  *speedtestManager
+
+	// DX3FV-0262 / DX3FV-0263: Shared per-node probe budget, config-action priority,
+	// fair round-robin rotation, bounded async trigger queue, and per-business config versions.
+	activeConfigActions      atomic.Int64
+	businessHealthRunning    atomic.Int32
+	businessHealthNodeSemMu  sync.Mutex
+	businessHealthNodeSems   map[int64]chan struct{}
+	businessHealthInFlight   sync.Map
+	businessHealthCursorMu   sync.Mutex
+	businessHealthCursor     int
+	businessHealthAsyncCh    chan businessHealthAsyncReq
+	businessConfigVersions   sync.Map
 }
 
 const monitorTunnelQualityEnabledConfigKey = "monitor_tunnel_quality_enabled"
@@ -134,7 +155,11 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 	h.healthCheck = health.NewChecker(repo, h.wsServer)
 	h.qualityProber = newTunnelQualityProber(h)
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
-	h.wsServer.SetNodeOfflineHook(h.onNodeOffline)
+	h.wsServer.SetNodeOfflineHook(func(nodeID int64) {
+		h.handleSpeedtestNodeOffline(nodeID)
+		h.onNodeOffline(nodeID)
+	})
+	h.wsServer.SetSpeedtestProgressHook(h.handleSpeedtestProgress)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
 		metricInfo := metrics.SystemInfo{
 			Uptime:           info.Uptime,
@@ -211,10 +236,21 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/node/dismiss-expiry-reminder", h.nodeDismissExpiryReminder)
 	mux.HandleFunc("/api/v1/node/batch-delete", h.nodeBatchDelete)
 	mux.HandleFunc("/api/v1/node/check-status", h.nodeCheckStatus)
+	mux.HandleFunc("/api/v1/node/logs", h.nodeLogsList)
+	mux.HandleFunc("/api/v1/node/speedtest-port/set", h.nodeSpeedtestPortSet)
+	mux.HandleFunc("/api/v1/speedtest/start", h.speedtestStart)
+	mux.HandleFunc("/api/v1/speedtest/status", h.speedtestStatus)
+	mux.HandleFunc("/api/v1/speedtest/stop", h.speedtestStop)
+	mux.HandleFunc("/api/v1/speedtest/dismiss", h.speedtestDismiss)
 	mux.HandleFunc("/api/v1/node/upgrade", h.nodeUpgrade)
 	mux.HandleFunc("/api/v1/node/batch-upgrade", h.nodeBatchUpgrade)
 	mux.HandleFunc("/api/v1/node/rollback", h.nodeRollback)
 	mux.HandleFunc("/api/v1/node/releases", h.listReleases)
+	mux.HandleFunc("/api/v1/node/version-status", h.nodeVersionStatus)
+	mux.HandleFunc("/api/v1/node/agent-package/upload", h.nodeAgentPackageUpload)
+	mux.HandleFunc("/api/v1/node/agent-package/list", h.nodeAgentPackageList)
+	mux.HandleFunc("/api/v1/node/agent-package/delete", h.nodeAgentPackageDelete)
+	mux.HandleFunc("/flow/agent-package", h.agentPackageDownload)
 	mux.HandleFunc("/api/v1/node/nftables/test", h.nodeNftablesTest)
 	mux.HandleFunc("/api/v1/node/nftables/reconcile", h.nodeNftablesReconcile)
 	mux.HandleFunc("/api/v1/node/nftables/clear", h.nodeNftablesClear)
@@ -269,6 +305,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/forward/diagnose", h.forwardDiagnose)
 	mux.HandleFunc("/api/v1/forward/diagnose/stream", h.forwardDiagnoseStream)
 	mux.HandleFunc("/api/v1/business-health/list", h.businessHealthList)
+	mux.HandleFunc("/api/v1/business-monitor/overview", h.businessMonitorOverview)
+	mux.HandleFunc("/api/v1/business-monitor/incidents", h.businessMonitorIncidents)
 	mux.HandleFunc("/api/v1/forward/update-order", h.forwardUpdateOrder)
 	mux.HandleFunc("/api/v1/forward-page-group/list", h.forwardPageGroupList)
 	mux.HandleFunc("/api/v1/forward-page-group/create", h.forwardPageGroupCreate)
@@ -363,6 +401,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientIP := h.loginRateLimitKey(r)
+	if h.isLoginRateLimited(clientIP, time.Now()) {
+		response.WriteJSON(w, response.Err(429, "登录失败次数过多，请稍后再试"))
+		return
+	}
+
 	captchaEnabled, err := h.captchaEnabled()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -395,14 +439,17 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
+		h.recordLoginFailure(clientIP, time.Now())
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
 	passwordMatched, passwordWasLegacy := security.VerifyPassword(user.Pwd, req.Password)
 	if !passwordMatched {
+		h.recordLoginFailure(clientIP, time.Now())
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
+	h.clearLoginFailures(clientIP)
 	if user.Status == 0 {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
@@ -551,7 +598,12 @@ func (h *Handler) nodeList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.syncRemoteNodeStatuses(items)
+	h.attachNodePolicyFlags(items)
 
+	for _, item := range items {
+		nid := asInt64(item["id"], 0)
+		item["speedtestBusy"] = h.isNodeBusyInSpeedtest(nid)
+	}
 	response.WriteJSON(w, response.OK(items))
 }
 
@@ -907,7 +959,12 @@ func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
 	secret := r.URL.Query().Get("secret")
-	node, _ := h.repo.GetNodeBySecret(secret)
+	node, nodeErr := h.repo.GetNodeBySecret(secret)
+	if nodeErr != nil {
+		log.Printf("flow upload node lookup failed err=%v", nodeErr)
+		http.Error(w, "retry", http.StatusServiceUnavailable)
+		return
+	}
 	if node == nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
@@ -923,15 +980,22 @@ func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
 			metas, metaErr := h.repo.GetFlowUploadForwardMetas(forwardIDs)
 			if metaErr != nil {
 				log.Printf("flow upload metadata lookup failed node_id=%d err=%v", node.ID, metaErr)
-				metas = map[int64]repo.FlowUploadForwardMeta{}
+				http.Error(w, "retry", http.StatusServiceUnavailable)
+				return
 			}
-			batch := h.buildNodeFlowUploadBatch(node.ID, items, metas)
+			batch, batchErr := h.buildNodeFlowUploadBatchStrict(node.ID, items, metas)
+			if batchErr != nil {
+				log.Printf("flow upload ownership lookup failed node_id=%d err=%v", node.ID, batchErr)
+				http.Error(w, "retry", http.StatusServiceUnavailable)
+				return
+			}
 			reportID := strings.TrimSpace(r.Header.Get("X-DX3FV-Flow-Report-ID"))
 			if reportID != "" {
-				reportCreatedAt, _ := strconv.ParseInt(strings.TrimSpace(r.Header.Get("X-DX3FV-Flow-Report-Created-At")), 10, 64)
-				if reportCreatedAt <= 0 {
-					reportCreatedAt = now.UnixMilli()
-				}
+				reportCreatedAt := resolveEffectiveFlowReportCreatedAt(
+					r.Header.Get("X-DX3FV-Flow-Report-Created-At"),
+					r.Header.Get("X-DX3FV-Flow-Sent-At"),
+					now,
+				)
 				applied, applyErr := h.applyDurableFlowUploadBatch(node.ID, reportID, reportCreatedAt, batch, now)
 				if applyErr != nil {
 					log.Printf("durable flow upload failed node_id=%d report_id=%s err=%v", node.ID, reportID, applyErr)
@@ -1207,15 +1271,15 @@ func (h *Handler) notifyTunnelQualityConfigChanged(key string) {
 
 func (h *Handler) isTunnelQualityMonitoringEnabled() bool {
 	if h == nil || h.repo == nil {
-		return true
+		return false
 	}
 
 	cfg, err := h.repo.GetConfigByName(monitorTunnelQualityEnabledConfigKey)
 	if err != nil || cfg == nil {
-		return true
+		return false
 	}
 
-	return strings.TrimSpace(strings.ToLower(cfg.Value)) != "false"
+	return strings.TrimSpace(strings.ToLower(cfg.Value)) == "true"
 }
 
 func (h *Handler) allowLocalRemoteAddr() bool {
@@ -1280,6 +1344,12 @@ func (h *Handler) userPackage(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(stats, func(i, j int) bool { return stats[i].ID < stats[j].ID })
 
 	trafficSummary, err := h.repo.GetTrafficSummary(userID, claims.RoleID == 0)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+
+	ruleSummary, err := h.repo.GetRuleUsageSummary(userID, claims.RoleID == 0)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -1357,6 +1427,7 @@ func (h *Handler) userPackage(w http.ResponseWriter, r *http.Request) {
 		"forwards":          forwardOut,
 		"statisticsFlows":   stats,
 		"trafficSummary":    trafficSummary,
+		"ruleSummary":       ruleSummary,
 	}
 
 	response.WriteJSON(w, response.OK(payload))
@@ -1474,8 +1545,84 @@ func (h *Handler) captchaEnabled() (bool, error) {
 	return true, nil
 }
 
+const (
+	whmcsCaptchaBypassConfigKey = "whmcs_captcha_bypass_enabled"
+	loginRateLimitWindow        = 5 * time.Minute
+	loginRateLimitMaxFailures   = 10
+)
+
+func (h *Handler) loginRateLimitKey(r *http.Request) string {
+	if ip := resolvePeerClientIP(r); ip != nil {
+		return ip.String()
+	}
+	if r != nil {
+		return strings.TrimSpace(r.RemoteAddr)
+	}
+	return "unknown"
+}
+
+func (h *Handler) isLoginRateLimited(key string, now time.Time) bool {
+	if h == nil || key == "" {
+		return false
+	}
+	cutoff := now.Add(-loginRateLimitWindow)
+	h.loginRateMu.Lock()
+	defer h.loginRateMu.Unlock()
+	if h.loginFailures == nil {
+		return false
+	}
+	entries := h.loginFailures[key]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(h.loginFailures, key)
+		return false
+	}
+	h.loginFailures[key] = kept
+	return len(kept) >= loginRateLimitMaxFailures
+}
+
+func (h *Handler) recordLoginFailure(key string, now time.Time) {
+	if h == nil || key == "" {
+		return
+	}
+	cutoff := now.Add(-loginRateLimitWindow)
+	h.loginRateMu.Lock()
+	defer h.loginRateMu.Unlock()
+	if h.loginFailures == nil {
+		h.loginFailures = make(map[string][]time.Time)
+	}
+	entries := h.loginFailures[key]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	h.loginFailures[key] = append(kept, now)
+}
+
+func (h *Handler) clearLoginFailures(key string) {
+	if h == nil || key == "" {
+		return
+	}
+	h.loginRateMu.Lock()
+	defer h.loginRateMu.Unlock()
+	if h.loginFailures != nil {
+		delete(h.loginFailures, key)
+	}
+}
+
 func (h *Handler) apiClientCaptchaBypassEnabled(r *http.Request) bool {
-	if r == nil {
+	if h == nil || h.repo == nil || r == nil {
+		return false
+	}
+	cfg, err := h.repo.GetConfigByName(whmcsCaptchaBypassConfigKey)
+	if err != nil || cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Value), "true") {
 		return false
 	}
 

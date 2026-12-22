@@ -11,9 +11,9 @@ import { AnimatePresence } from "framer-motion";
 import IndexPage from "@/pages/index";
 import ChangePasswordPage from "@/pages/change-password";
 import DashboardPage from "@/pages/dashboard";
-import MonitorPage from "@/pages/monitor";
+import BusinessMonitorPage from "@/pages/business-monitor";
 import ForwardPage from "@/pages/forward";
-import TunnelPage from "@/pages/tunnel";
+import LinksPage from "@/pages/links";
 import NodePage from "@/pages/node";
 import UserPage from "@/pages/user";
 import GroupPage from "@/pages/group";
@@ -232,11 +232,12 @@ function App() {
         <Route
           element={
             <ProtectedRoute>
-              <MonitorPage />
+              <BusinessMonitorPage />
             </ProtectedRoute>
           }
-          path="/monitor"
+          path="/business-monitor"
         />
+        <Route element={<ProtectedRoute><Navigate replace to="/hosts" /></ProtectedRoute>} path="/monitor" />
         <Route
           element={
             <ProtectedRoute>
@@ -245,22 +246,10 @@ function App() {
           }
           path="/forward"
         />
-        <Route
-          element={
-            <ProtectedRoute>
-              <TunnelPage />
-            </ProtectedRoute>
-          }
-          path="/tunnel"
-        />
-        <Route
-          element={
-            <ProtectedRoute>
-              <NodePage />
-            </ProtectedRoute>
-          }
-          path="/node"
-        />
+        <Route element={<ProtectedRoute><LinksPage /></ProtectedRoute>} path="/links" />
+        <Route element={<ProtectedRoute><Navigate replace to="/links" /></ProtectedRoute>} path="/tunnel" />
+        <Route element={<ProtectedRoute><NodePage /></ProtectedRoute>} path="/hosts" />
+        <Route element={<ProtectedRoute><Navigate replace to="/hosts" /></ProtectedRoute>} path="/node" />
         <Route
           element={
             <ProtectedRoute useSimpleLayout={true}>

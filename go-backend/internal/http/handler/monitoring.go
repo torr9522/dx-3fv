@@ -446,6 +446,12 @@ func (h *Handler) monitorServiceCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("目标地址不能为空"))
 		return
 	}
+	if _, roleID, roleErr := userRoleFromRequest(r); roleErr == nil && roleID != 0 {
+		if err := IsSafeRemoteAddr(target); err != nil {
+			response.WriteJSON(w, response.ErrDefault("监控目标地址不被允许"))
+			return
+		}
+	}
 
 	limits := h.resolveServiceMonitorLimits()
 
@@ -508,6 +514,9 @@ func (h *Handler) monitorServiceCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if h.healthCheck != nil {
+		h.healthCheck.NotifyChanged()
+	}
 
 	response.WriteJSON(w, response.OK(m))
 }
@@ -565,6 +574,12 @@ func (h *Handler) monitorServiceUpdate(w http.ResponseWriter, r *http.Request) {
 
 	target := strings.TrimSpace(req.Target)
 	if target != "" {
+		if _, roleID, roleErr := userRoleFromRequest(r); roleErr == nil && roleID != 0 {
+			if err := IsSafeRemoteAddr(target); err != nil {
+				response.WriteJSON(w, response.ErrDefault("监控目标地址不被允许"))
+				return
+			}
+		}
 		existing.Target = target
 	}
 
@@ -618,6 +633,9 @@ func (h *Handler) monitorServiceUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if h.healthCheck != nil {
+		h.healthCheck.NotifyChanged()
+	}
 
 	response.WriteJSON(w, response.OK(existing))
 }
@@ -649,6 +667,9 @@ func (h *Handler) monitorServiceDelete(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.DeleteServiceMonitor(req.ID); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if h.healthCheck != nil {
+		h.healthCheck.NotifyChanged()
 	}
 
 	response.WriteJSON(w, response.OKEmpty())

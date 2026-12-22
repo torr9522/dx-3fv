@@ -423,19 +423,19 @@ func TestIXRouteManualDiagnosisUsesThreeTCPConnectLegs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OverallStatus != ixProbePass || len(result.Legs) != 3 {
+	if result.OverallStatus != ixProbePass || len(result.Legs) != 2 {
 		t.Fatalf("unexpected diagnosis summary: %+v", result)
 	}
 	for _, leg := range result.Legs {
 		if leg.Protocol != "tcp" || leg.Method != "tcp_connect" || leg.Status != ixProbePass {
 			t.Fatalf("manual diagnosis used a non-TCP-connect leg: %+v", leg)
 		}
-		if leg.Leg != "gz_to_ix" && leg.To != "落地" {
+		if leg.Leg != "gz_to_ix" && leg.To != "目标落地" {
 			t.Fatalf("diagnosis exposed inconsistent landing label: %+v", leg)
 		}
 	}
-	if got := len(agent.commandsOfType("TcpPing")); got != 3 {
-		t.Fatalf("manual diagnosis sent %d TCP probes, want 3", got)
+	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
+		t.Fatalf("manual diagnosis sent %d TCP probes, want 2 real network hops", got)
 	}
 	if len(agent.commandsOfType("UdpPing")) != 0 || len(agent.commandsOfType("EchoProbe")) != 0 {
 		t.Fatal("manual TCP diagnosis dispatched UDP/Echo work")
@@ -466,18 +466,18 @@ func TestIXRouteManualDiagnosisDoesNotRequireEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OverallStatus != ixProbePass || len(result.Legs) != 3 {
+	if result.OverallStatus != ixProbePass || len(result.Legs) != 2 {
 		t.Fatalf("unexpected TCP diagnosis result: %+v", result)
 	}
-	if got := len(agent.commandsOfType("TcpPing")); got != 3 {
-		t.Fatalf("sent %d TCP probes, want three path probes", got)
+	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
+		t.Fatalf("sent %d TCP probes, want two real-network-hop probes (no loopback)", got)
 	}
 	if got := len(agent.commandsOfType("EchoProbe")); got != 0 {
 		t.Fatalf("manual diagnosis sent %d unexpected Echo probes", got)
 	}
 }
 
-func TestIXRouteManualDiagnosisReportsEndToEndTCPFailure(t *testing.T) {
+func TestIXRouteManualDiagnosisReportsLandingHopTCPFailure(t *testing.T) {
 	agent, profile := setupIXRouteControlPlane(t)
 	route := createIXRouteThroughHandler(t, agent, profile.ID, "non-echo-business", 24001, 38001)
 	tcpCalls := 0
@@ -486,7 +486,7 @@ func TestIXRouteManualDiagnosisReportsEndToEndTCPFailure(t *testing.T) {
 			return nil
 		}
 		tcpCalls++
-		if tcpCalls == 3 {
+		if tcpCalls == 2 {
 			return map[string]interface{}{"success": false, "errorMessage": "i/o timeout", "packetLoss": 100.0}
 		}
 		return map[string]interface{}{"success": true, "averageTime": 8.0, "packetLoss": 0.0}
@@ -495,11 +495,11 @@ func TestIXRouteManualDiagnosisReportsEndToEndTCPFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OverallStatus != ixProbeFail || len(result.Legs) != 3 {
-		t.Fatalf("end-to-end TCP failure was not reported: %+v", result)
+	if result.OverallStatus != ixProbeFail || len(result.Legs) != 2 {
+		t.Fatalf("landing-hop TCP failure was not reported: %+v", result)
 	}
-	if result.Legs[2].Leg != "end_to_end" || result.Legs[2].Status != ixProbeFail || !strings.Contains(result.Legs[2].Error, "timeout") {
-		t.Fatalf("end-to-end failure details are incomplete: %+v", result.Legs[2])
+	if result.Legs[1].Leg != "ix_to_landing" || result.Legs[1].Status != ixProbeFail || !strings.Contains(result.Legs[1].Error, "超时") {
+		t.Fatalf("landing-hop failure details are incomplete: %+v", result.Legs[1])
 	}
 }
 
@@ -523,8 +523,8 @@ func TestIXRouteDiagnosisLegacyPayloadFlagStillRunsFullManualTCPProbe(t *testing
 	if code := ixPortResponseCode(t, recorder); code != 0 {
 		t.Fatalf("legacy manual request failed code=%d body=%s", code, recorder.Body.String())
 	}
-	if got := len(agent.commandsOfType("TcpPing")); got != 3 {
-		t.Fatalf("legacy request downgraded manual TCP probe: TcpPing count=%d", got)
+	if got := len(agent.commandsOfType("TcpPing")); got != 2 {
+		t.Fatalf("legacy request unexpected manual TCP probe count=%d, want 2 real hops", got)
 	}
 	if got := len(agent.commandsOfType("EchoProbe")); got != 0 {
 		t.Fatalf("legacy request dispatched EchoProbe count=%d", got)
@@ -553,9 +553,9 @@ func TestIXRouteManualDiagnosisFollowsBusinessProtocol(t *testing.T) {
 		tcpCount  int
 		echoCount int
 	}{
-		{mode: "tcp", tcpCount: 3, echoCount: 0},
-		{mode: "udp", tcpCount: 3, echoCount: 0},
-		{mode: "tcp_udp", tcpCount: 3, echoCount: 0},
+		{mode: "tcp", tcpCount: 2, echoCount: 0},
+		{mode: "udp", tcpCount: 0, echoCount: 0},
+		{mode: "tcp_udp", tcpCount: 2, echoCount: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -604,8 +604,8 @@ func TestIXRouteDiagnosisUsesOnlyPersistedBusinessTargets(t *testing.T) {
 	}
 
 	commands := agent.commandsOfType("TcpPing")
-	if len(commands) != 3 {
-		t.Fatalf("sent %d TCP probes, want exactly the three configured business legs", len(commands))
+	if len(commands) != 2 {
+		t.Fatalf("sent %d TCP probes, want exactly the two real network hops (no loopback)", len(commands))
 	}
 	type target struct {
 		IP   string `json:"ip"`
@@ -615,7 +615,7 @@ func TestIXRouteDiagnosisUsesOnlyPersistedBusinessTargets(t *testing.T) {
 		nodeID int64
 		ip     string
 		port   int
-	}{{1, "127.0.0.1", 38001}, {2, route.LandingHost, route.LandingPort}, {1, "127.0.0.1", route.EntryPort}}
+	}{{1, "127.0.0.1", 38001}, {2, route.LandingHost, route.LandingPort}}
 	for i, command := range commands {
 		var got target
 		if err := json.Unmarshal(command.Data, &got); err != nil {
@@ -657,6 +657,10 @@ func updateIXRouteThroughHandler(t *testing.T, agent *cleanupAgent, route *model
 
 func TestIXRouteEditMigratesListenersBeforeReleasingOldLeases(t *testing.T) {
 	agent, profile := setupIXRouteControlPlane(t)
+	// Simulate a legacy mixed-protocol path profile (protocol_mode="") to verify protocol-change listener migration compatibility.
+	if err := agent.h.repo.DB().Model(&model.IXPathProfile{}).Where("id = ?", profile.ID).Update("protocol_mode", "").Error; err != nil {
+		t.Fatal(err)
+	}
 	route := createIXRouteThroughHandler(t, agent, profile.ID, "editable", 24001, 38001)
 	recorder := updateIXRouteThroughHandler(t, agent, route, 24003, 38002, "tcp")
 	if code := ixPortResponseCode(t, recorder); code != 0 {

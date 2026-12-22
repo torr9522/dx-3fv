@@ -194,6 +194,57 @@ const Network = {
         });
     });
   },
+  postForm: function <T = unknown>(
+    path: string = "",
+    formData: FormData,
+    options: RequestOptions = {},
+  ): Promise<ApiResponse<T>> {
+    return new Promise(function (resolve) {
+      if (baseURL === "") {
+        resolve({
+          code: -1,
+          msg: " - 请先设置面板地址",
+          data: null as T,
+          transportError: true,
+        });
+
+        return;
+      }
+      axios
+        .post(path, formData, {
+          timeout: options.timeout ?? 5 * 60 * 1000,
+          headers: {
+            Authorization: getToken() || "",
+          },
+        })
+        .then(function (response: AxiosResponse<ApiResponse<T>>) {
+          if (isTokenExpired(response.data)) {
+            handleTokenExpired();
+          }
+          resolve(response.data);
+        })
+        .catch(function (error: unknown) {
+          const errorMessage = extractApiErrorMessage(error);
+
+          if (isUnauthorizedError(error)) {
+            handleTokenExpired();
+            resolve({
+              code: 401,
+              msg: "未登录或token已过期",
+              data: null as T,
+            });
+
+            return;
+          }
+          resolve({
+            code: -1,
+            transportError: true,
+            msg: errorMessage,
+            data: null as T,
+          });
+        });
+    });
+  },
 };
 
 export default Network;

@@ -68,4 +68,22 @@ for version in v1.0.2 v1.0.3 v1.0.4 v1.0.5 v1.0.6 v1.0.7 v1.0.8 v1.0.9 v1.0.10 v
   tar -tzf "$archive" "dx-3fv-${version}/scripts/install-native.sh" >/dev/null
 done
 
+caddy_tmp=$(mktemp -d)
+trap 'rm -rf -- "$caddy_tmp"' EXIT
+mkdir -p "$caddy_tmp/conf.d"
+cat >"$caddy_tmp/Caddyfile" <<'CADDY'
+# panel.example.com commented out
+sub.panel.example.com {
+    respond "ok"
+}
+CADDY
+! caddy_domain_configured "panel.example.com" "$caddy_tmp"
+caddy_domain_configured "sub.panel.example.com" "$caddy_tmp"
+cat >"$caddy_tmp/conf.d/site.caddy" <<'CADDY'
+panel.example.com:443 {
+    respond "taken"
+}
+CADDY
+caddy_domain_configured "panel.example.com" "$caddy_tmp"
+
 echo 'installer contract: PASS'

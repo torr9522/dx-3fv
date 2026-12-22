@@ -38,12 +38,15 @@ type Forward struct {
 	UserName             string        `gorm:"column:user_name;type:varchar(100);not null"`
 	Name                 string        `gorm:"type:varchar(100);not null"`
 	TunnelID             int64         `gorm:"column:tunnel_id;not null"`
+	PageGroupID          int64         `gorm:"column:page_group_id;not null;default:0;index"`
 	Protocol             string        `gorm:"type:varchar(20);not null;default:'tcp+udp'"`
 	RemoteAddr           string        `gorm:"column:remote_addr;type:text;not null"`
 	Strategy             string        `gorm:"type:varchar(100);not null;default:'fifo'"`
 	InFlow               int64         `gorm:"not null;default:0"`
 	OutFlow              int64         `gorm:"column:out_flow;not null;default:0"`
 	TrafficResetAt       int64         `gorm:"column:traffic_reset_at;not null;default:0" json:"trafficResetAt"`
+	TrafficLimitBytes    int64         `gorm:"column:traffic_limit_bytes;not null;default:0" json:"trafficLimitBytes"`
+	LimitPaused          int           `gorm:"column:limit_paused;not null;default:0" json:"limitPaused"`
 	CreatedTime          int64         `gorm:"column:created_time;not null"`
 	UpdatedTime          int64         `gorm:"column:updated_time;not null"`
 	Status               int           `gorm:"not null"`
@@ -77,6 +80,7 @@ type ForwardPageGroup struct {
 	Name        string `gorm:"type:varchar(100);not null" json:"name"`
 	EntryNodeID int64  `gorm:"column:entry_node_id;not null;default:0;uniqueIndex:idx_forward_page_group_identity;index" json:"entryNodeId"`
 	TunnelID    int64  `gorm:"column:tunnel_id;not null;default:0;uniqueIndex:idx_forward_page_group_identity;index" json:"tunnelId"`
+	Protocol    string `gorm:"column:protocol;type:varchar(20);not null;default:'';uniqueIndex:idx_forward_page_group_identity" json:"protocol"`
 	CreatedTime int64  `gorm:"column:created_time;not null" json:"createdTime"`
 	UpdatedTime int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
 }
@@ -108,10 +112,13 @@ type Node struct {
 	Inx                     int            `gorm:"not null;default:0"`
 	IsRemote                int            `gorm:"column:is_remote;default:0"`
 	ForwardMode             string         `gorm:"column:forward_mode;type:varchar(20);not null;default:'agent'"`
+	Role                    string         `gorm:"column:role;type:varchar(20);not null;default:''"`
 	RemoteURL               sql.NullString `gorm:"column:remote_url;type:text"`
 	RemoteToken             sql.NullString `gorm:"column:remote_token;type:text"`
 	RemoteConfig            sql.NullString `gorm:"column:remote_config;type:text"`
 	ExpiryReminderDismissed int            `gorm:"column:expiry_reminder_dismissed;not null;default:0"`
+	SpeedtestPort           int            `gorm:"column:speedtest_port;not null;default:0"`
+	EgressIP                string         `gorm:"column:egress_ip;type:varchar(100);not null;default:''"`
 }
 
 func (Node) TableName() string { return "node" }
@@ -651,9 +658,14 @@ type ForwardRecord struct {
 	UserName             string
 	Name                 string
 	TunnelID             int64
+	PageGroupID          int64
 	Protocol             string
 	RemoteAddr           string
 	Strategy             string
+	InFlow               int64
+	OutFlow              int64
+	TrafficLimitBytes    int64
+	LimitPaused          int
 	Status               int
 	SpeedID              sql.NullInt64
 	MaxConn              int
@@ -872,6 +884,55 @@ type BusinessHealth struct {
 
 func (BusinessHealth) TableName() string { return "business_health" }
 
+// BusinessFaultIncident persists deduplicated 7-day business fault events.
+// One active incident represents one continuous fault until confirmed recovery
+// or clean lifecycle closure (pause/limit_paused/delete/path_changed).
+type BusinessFaultIncident struct {
+	ID            int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	BusinessType  string `gorm:"column:business_type;size:32;not null;index:idx_bfi_biz_status" json:"businessType"`
+	SubType       string `gorm:"column:sub_type;size:32;not null" json:"subType"`
+	BusinessID    int64  `gorm:"column:business_id;not null;index:idx_bfi_biz_status" json:"businessId"`
+	BusinessName  string `gorm:"column:business_name;size:255;not null" json:"businessName"`
+	EntryNodeID   int64  `gorm:"column:entry_node_id;not null;default:0" json:"entryNodeId"`
+	EntryNodeName string `gorm:"column:entry_node_name;size:255;not null;default:''" json:"entryNodeName"`
+	IXNodeID      int64  `gorm:"column:ix_node_id;not null;default:0" json:"ixNodeId"`
+	IXNodeName    string `gorm:"column:ix_node_name;size:255;not null;default:''" json:"ixNodeName"`
+	TargetSummary string `gorm:"column:target_summary;size:512;not null;default:''" json:"targetSummary"`
+	Status        string `gorm:"column:status;size:32;not null;index:idx_bfi_biz_status;index:idx_bfi_status_ended" json:"status"`
+	CloseReason   string `gorm:"column:close_reason;size:64;not null;default:''" json:"closeReason"`
+	FailureStage  string `gorm:"column:failure_stage;size:64;not null;default:''" json:"failureStage"`
+	FailureLabel  string `gorm:"column:failure_label;size:255;not null;default:''" json:"failureLabel"`
+	FailureReason string `gorm:"column:failure_reason;type:text;not null;default:''" json:"failureReason"`
+	StartedTime   int64  `gorm:"column:started_time;not null;index:idx_bfi_started" json:"startedTime"`
+	LastSeenTime  int64  `gorm:"column:last_seen_time;not null" json:"lastSeenTime"`
+	EndedTime     int64  `gorm:"column:ended_time;not null;default:0;index:idx_bfi_status_ended" json:"endedTime"`
+	DurationMS    int64  `gorm:"column:duration_ms;not null;default:0" json:"durationMs"`
+	FailureCount  int    `gorm:"column:failure_count;not null;default:1" json:"failureCount"`
+	CreatedTime   int64  `gorm:"column:created_time;not null" json:"createdTime"`
+	UpdatedTime   int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
+}
+
+func (BusinessFaultIncident) TableName() string { return "business_fault_incident" }
+
+// NodeEventLog persists Panel-side per-node lifecycle & troubleshooting events (7-day retention, deduplicated).
+type NodeEventLog struct {
+	ID              int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	NodeID          int64  `gorm:"column:node_id;not null;index:idx_nel_node_time" json:"nodeId"`
+	EventType       string `gorm:"column:event_type;size:64;not null;index:idx_nel_node_time" json:"eventType"`
+	Level           string `gorm:"column:level;size:16;not null;default:'info'" json:"level"`
+	Title           string `gorm:"column:title;size:128;not null" json:"title"`
+	Message         string `gorm:"column:message;type:text;not null" json:"message"`
+	TechnicalDetail string `gorm:"column:technical_detail;type:text;not null;default:''" json:"technicalDetail"`
+	Recovered       int    `gorm:"column:recovered;not null;default:0" json:"recovered"`
+	Occurrences     int    `gorm:"column:occurrences;not null;default:1" json:"occurrences"`
+	FirstTime       int64  `gorm:"column:first_time;not null" json:"firstTime"`
+	LastTime        int64  `gorm:"column:last_time;not null;index:idx_nel_node_time;index:idx_nel_last_time" json:"lastTime"`
+	CreatedTime     int64  `gorm:"column:created_time;not null" json:"createdTime"`
+	UpdatedTime     int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
+}
+
+func (NodeEventLog) TableName() string { return "node_event_log" }
+
 // TunnelQuality stores periodic probe results for a tunnel.
 // Unlike the old upsert model, rows accumulate for history/charting.
 // Old rows are pruned periodically (default: keep 24h).
@@ -992,9 +1053,10 @@ type IXPathProfile struct {
 	Name        string `gorm:"type:varchar(100);not null;uniqueIndex" json:"name"`
 	EntryNodeID int64  `gorm:"column:entry_node_id;not null;index" json:"entryNodeId"`
 	IXNodeID    int64  `gorm:"column:ix_node_id;not null;index" json:"ixNodeId"`
-	EntryPoolID int64  `gorm:"column:entry_pool_id;not null;index" json:"entryPoolId"`
-	IXPoolID    int64  `gorm:"column:ix_pool_id;not null;index" json:"ixPoolId"`
-	Status      int    `gorm:"not null;default:1" json:"status"`
+	EntryPoolID  int64  `gorm:"column:entry_pool_id;not null;index" json:"entryPoolId"`
+	IXPoolID     int64  `gorm:"column:ix_pool_id;not null;index" json:"ixPoolId"`
+	ProtocolMode string `gorm:"column:protocol_mode;type:varchar(20);not null;default:''" json:"protocolMode"`
+	Status       int    `gorm:"not null;default:1" json:"status"`
 	CreatedTime int64  `gorm:"column:created_time;not null" json:"createdTime"`
 	UpdatedTime int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
 }
@@ -1016,7 +1078,9 @@ type IXRoute struct {
 	LastError      string `gorm:"column:last_error;type:text;not null;default:''" json:"lastError"`
 	InFlow         int64  `gorm:"column:in_flow;not null;default:0" json:"inFlow"`
 	OutFlow        int64  `gorm:"column:out_flow;not null;default:0" json:"outFlow"`
-	TrafficResetAt int64  `gorm:"column:traffic_reset_at;not null;default:0" json:"trafficResetAt"`
+	TrafficResetAt    int64  `gorm:"column:traffic_reset_at;not null;default:0" json:"trafficResetAt"`
+	TrafficLimitBytes int64  `gorm:"column:traffic_limit_bytes;not null;default:0" json:"trafficLimitBytes"`
+	LimitPaused       int    `gorm:"column:limit_paused;not null;default:0" json:"limitPaused"`
 	CreatedTime    int64  `gorm:"column:created_time;not null" json:"createdTime"`
 	UpdatedTime    int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
 }

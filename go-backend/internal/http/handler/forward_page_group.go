@@ -13,11 +13,12 @@ import (
 )
 
 type forwardPageGroupRequest struct {
-	ID          int64  `json:"id"`
-	Kind        string `json:"kind"`
-	Name        string `json:"name"`
-	EntryNodeID int64  `json:"entryNodeId"`
-	TunnelID    int64  `json:"tunnelId"`
+	ID          int64   `json:"id"`
+	Kind        string  `json:"kind"`
+	Name        string  `json:"name"`
+	EntryNodeID int64   `json:"entryNodeId"`
+	TunnelID    int64   `json:"tunnelId"`
+	Protocol    *string `json:"protocol,omitempty"`
 }
 
 func requireForwardPageGroupAdmin(w http.ResponseWriter, r *http.Request) bool {
@@ -84,6 +85,10 @@ func (h *Handler) forwardPageGroupCreate(w http.ResponseWriter, r *http.Request)
 			response.WriteJSON(w, response.ErrDefault("单端口路径仅支持 Agent 节点"))
 			return
 		}
+		if err := h.validateNodeRoleForSlot(request.EntryNodeID, repo.NodeRoleEntry); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 		if request.Name == "" {
 			request.Name = node.Name
 		}
@@ -118,7 +123,11 @@ func (h *Handler) forwardPageGroupCreate(w http.ResponseWriter, r *http.Request)
 		response.WriteJSON(w, response.ErrDefault("分组名称长度应为 2-50 个字符"))
 		return
 	}
-	group, err := h.repo.CreateForwardPageGroup(request.Kind, request.Name, request.EntryNodeID, request.TunnelID, time.Now().UnixMilli())
+	rawProto := ""
+	if request.Protocol != nil {
+		rawProto = *request.Protocol
+	}
+	group, err := h.repo.CreateForwardPageGroup(request.Kind, request.Name, request.EntryNodeID, request.TunnelID, time.Now().UnixMilli(), rawProto)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("该路径已经存在或无法创建"))
 		return
@@ -140,7 +149,17 @@ func (h *Handler) forwardPageGroupUpdate(w http.ResponseWriter, r *http.Request)
 		response.WriteJSON(w, response.ErrDefault("分组名称长度应为 2-50 个字符"))
 		return
 	}
-	if err := h.repo.UpdateForwardPageGroupName(request.ID, request.Name, time.Now().UnixMilli()); err != nil {
+	rawProto := ""
+	hasProto := false
+	if request.Protocol != nil {
+		rawProto = *request.Protocol
+		hasProto = true
+	}
+	if err := h.repo.UpdateForwardPageGroup(request.ID, request.Name, rawProto, hasProto, time.Now().UnixMilli()); err != nil {
+		if errors.Is(err, repo.ErrForwardPageGroupProtocolLocked) {
+			response.WriteJSON(w, response.Err(409, err.Error()))
+			return
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.WriteJSON(w, response.ErrDefault("分组不存在"))
 			return

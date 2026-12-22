@@ -29,10 +29,10 @@ const (
 
 func DefaultServiceMonitorLimits() ServiceMonitorLimits {
 	return ServiceMonitorLimits{
-		CheckerScanIntervalSec: 1,
-		WorkerLimit:            20,
-		MinIntervalSec:         1,
-		DefaultIntervalSec:     1,
+		CheckerScanIntervalSec: 30,
+		WorkerLimit:            10,
+		MinIntervalSec:         5,
+		DefaultIntervalSec:     60,
 		MinTimeoutSec:          1,
 		DefaultTimeoutSec:      5,
 		MaxTimeoutSec:          60,

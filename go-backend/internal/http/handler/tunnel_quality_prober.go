@@ -137,10 +137,23 @@ func (p *tunnelQualityProber) loop() {
 		return
 	}
 
-	// Run once immediately
-	p.probeAll()
+	if p.isEnabled() {
+		p.probeAll()
+	}
 
 	for {
+		if !p.isEnabled() {
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.wake:
+				if p.isEnabled() {
+					p.probeAll()
+				}
+				continue
+			}
+		}
+
 		timer := time.NewTimer(p.probeInterval())
 		select {
 		case <-p.ctx.Done():

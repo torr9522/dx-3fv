@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  createTunnelFormDefaults,
   FIXED_TUNNEL_STRATEGY,
   isLegacyMultiNodeTunnelPath,
   validateTunnelForm,
@@ -64,4 +65,10 @@ test("Tunnel form no longer exposes load-balancing controls", () => {
   assert.doesNotMatch(source, /<SelectItem key="round">轮询/);
   assert.doesNotMatch(source, /<SelectItem key="rand">随机/);
   assert.doesNotMatch(source, /<SelectItem key="best">最优/);
+});
+
+test("new tunnel defaults to real tunnel forwarding (type 2)", () => {
+  const defaults = createTunnelFormDefaults();
+
+  assert.equal(defaults.type, 2);
 });

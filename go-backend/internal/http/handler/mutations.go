@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"os"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/client"
+	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/relaysecurity"
 	"go-backend/internal/security"
@@ -279,8 +281,17 @@ func (h *Handler) userGroups(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
+	actorUserID, actorRole, authErr := userRoleFromRequest(r)
+	if authErr != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
+		return
+	}
+	if actorRole != 0 && actorUserID != id {
+		response.WriteJSON(w, response.Err(403, "权限不足"))
 		return
 	}
 	ids, err := h.repo.GetUserGroupIDsByUserID(id)
@@ -432,6 +443,23 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if rawRole, hasRole := req["role"]; hasRole {
+		normRole, err := repo.NormalizeNodeRole(asString(rawRole))
+		if err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		if err := h.repo.UpdateNodeRole(nodeID, normRole, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
+	if rawForbid, hasForbid := req["forbidBusinessTls"]; hasForbid {
+		if err := h.setNodeForbidBusinessTLS(nodeID, asBool(rawForbid, false), now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 
@@ -515,6 +543,27 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var requestedRole string
+	var existingRole string
+	if existingModel, err := h.repo.GetNodeByID(id); err == nil && existingModel != nil {
+		existingRole = existingModel.Role
+	}
+	_, hasRoleUpdate := req["role"]
+	if hasRoleUpdate {
+		normRole, err := repo.NormalizeNodeRole(asString(req["role"]))
+		if err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		requestedRole = normRole
+		if requestedRole != existingRole {
+			if err := h.repo.CheckNodeRoleChangeConflicts(id, requestedRole); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
+	}
+
 	now := time.Now().UnixMilli()
 	if err := h.repo.UpdateNode(id,
 		asString(req["name"]),
@@ -538,9 +587,21 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if hasRoleUpdate && requestedRole != existingRole {
+		if err := h.repo.UpdateNodeRole(id, requestedRole, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
 	if err := h.persistNodeSSHConfig(id, req, forwardMode, now, true); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if rawForbid, hasForbid := req["forbidBusinessTls"]; hasForbid {
+		if err := h.setNodeForbidBusinessTLS(id, asBool(rawForbid, false), now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
 	}
 	if forwardMode == "nftables" && currentStatus != 1 {
 		if err := h.repo.UpdateNodeStatus(id, 1); err != nil {
@@ -687,7 +748,44 @@ func (h *Handler) nodeDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	_ = h.setNodeForbidBusinessTLS(id, false, time.Now().UnixMilli())
 	response.WriteJSON(w, response.OKEmpty())
+}
+
+func inferPanelAddrFromRequest(r *http.Request) string {
+	if origin := strings.TrimSpace(os.Getenv("FLVX_WEBAUTHN_ORIGIN")); origin != "" {
+		return strings.TrimRight(origin, "/")
+	}
+	if r == nil {
+		return ""
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	if strings.Contains(host, "://") {
+		return strings.TrimRight(host, "/")
+	}
+	proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	return proto + "://" + host
+}
+
+func resolveLocalNodeInstallVersion() string {
+	v := strings.TrimSpace(currentPanelVersion())
+	if v != "" && v != "dev" {
+		return v
+	}
+	return "v1.0.12"
 }
 
 func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
@@ -710,10 +808,11 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	channel := normalizeReleaseChannel(req.Channel)
-	version, err := resolveLatestReleaseByChannel(channel)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
-		return
+	version := resolveLocalNodeInstallVersion()
+	if !middleware.PersonalModeEnabled() && strings.TrimSpace(req.Channel) != "" {
+		if remoteVersion, err := resolveLatestReleaseByChannel(channel); err == nil && strings.TrimSpace(remoteVersion) != "" {
+			version = strings.TrimSpace(remoteVersion)
+		}
 	}
 
 	secret, err := h.repo.GetNodeSecret(req.ID)
@@ -722,12 +821,15 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panelAddr, err := h.repo.GetViteConfigValue("ip")
-	if err != nil {
-		if err == sql.ErrNoRows {
-			response.WriteJSON(w, response.ErrDefault("请先前往网站配置中设置ip"))
-			return
-		}
+	if err != nil && err != sql.ErrNoRows {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if strings.TrimSpace(panelAddr) == "" {
+		panelAddr = inferPanelAddrFromRequest(r)
+	}
+	if strings.TrimSpace(panelAddr) == "" {
+		response.WriteJSON(w, response.ErrDefault("请先前往网站配置中设置ip"))
 		return
 	}
 	enabled, proxyURL := h.getGithubProxyConfig()
@@ -797,7 +899,17 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, id := range ids {
-		_ = h.deleteNodeByID(id)
+		if err := h.repo.CheckNodeDeleteBlocked(id); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
+	for _, id := range ids {
+		if err := h.deleteNodeByID(id); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		_ = h.setNodeForbidBusinessTLS(id, false, time.Now().UnixMilli())
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -816,6 +928,7 @@ func (h *Handler) nodeCheckStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) tunnelCreate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -830,6 +943,10 @@ func (h *Handler) tunnelCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateIPv4OnlyTunnelConnectIPs(r.Context(), req); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	if err := h.validateTunnelNodeRoles(req); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -909,6 +1026,10 @@ func (h *Handler) tunnelCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
+	if err := h.validateTunnelNodeBusinessTLSPolicyTx(tx, runtimeState); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if err := validateTunnelRuntimeBeforeApply(runtimeState); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -918,8 +1039,16 @@ func (h *Handler) tunnelCreate(w http.ResponseWriter, r *http.Request) {
 	if trimmed := strings.TrimSpace(inIP); trimmed != "" {
 		tunnelInIP = sql.NullString{String: trimmed, Valid: true}
 	}
+	if err := h.validateTunnelNodeBusinessTLSPolicyTx(tx, runtimeState); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	tunnelProtocol := "tcp"
-	if len(runtimeState.InNodes) > 0 && strings.TrimSpace(runtimeState.InNodes[0].Protocol) != "" {
+	if len(runtimeState.OutNodes) > 0 && strings.TrimSpace(runtimeState.OutNodes[0].Protocol) != "" {
+		tunnelProtocol = strings.TrimSpace(runtimeState.OutNodes[0].Protocol)
+	} else if len(runtimeState.ChainHops) > 0 && len(runtimeState.ChainHops[0]) > 0 && strings.TrimSpace(runtimeState.ChainHops[0][0].Protocol) != "" {
+		tunnelProtocol = strings.TrimSpace(runtimeState.ChainHops[0][0].Protocol)
+	} else if len(runtimeState.InNodes) > 0 && strings.TrimSpace(runtimeState.InNodes[0].Protocol) != "" {
 		tunnelProtocol = strings.TrimSpace(runtimeState.InNodes[0].Protocol)
 	}
 	tunnel := model.Tunnel{
@@ -1152,6 +1281,7 @@ func (h *Handler) tunnelGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -1166,6 +1296,7 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := asInt64(req["id"], 0)
+	if id > 0 { defer h.bumpTunnelConfigVersion(id) }
 	if id <= 0 {
 		response.WriteJSON(w, response.ErrDefault("隧道ID不能为空"))
 		return
@@ -1280,6 +1411,10 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
+	if err := h.validateTunnelNodeBusinessTLSPolicyTx(validationTx, runtimeState); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if err := validateTunnelRuntimeBeforeApply(runtimeState); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -1305,6 +1440,50 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validationTx.Rollback().Error; err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	sameTopology := oldTunnel.Type == typeVal && sameTunnelChainTopology(oldChainRows, runtimeState)
+	if !sameTopology {
+		if gCnt, fCnt, gNames, depErr := h.repo.CountTunnelDependencies(id); depErr != nil {
+			response.WriteJSON(w, response.Err(-2, depErr.Error()))
+			return
+		} else if gCnt > 0 {
+			response.WriteJSON(w, response.Err(409, formatTunnelDependencyBlockMessage(gCnt, fCnt, gNames, "edit")))
+			return
+		}
+	}
+	// DX3FV-0194/0195: Metadata-only update (e.g. tunnel rename) on online nodes skips GOST runtime redeploy so active businesses are never interrupted.
+	if sameTopology && ipPreference == oldIPPreference && h.allTunnelNodesOnline(runtimeState) {
+		metaTx := h.repo.BeginTx()
+		if metaTx.Error != nil {
+			response.WriteJSON(w, response.Err(-2, metaTx.Error.Error()))
+			return
+		}
+		if err := h.repo.UpdateTunnelTx(
+			metaTx,
+			id,
+			asString(req["name"]),
+			typeVal,
+			asInt64(req["flow"], oldTunnel.Flow),
+			asFloat(req["trafficRatio"], oldTunnel.TrafficRatio),
+			asInt(req["status"], oldTunnel.Status),
+			inIp,
+			ipPreference,
+			updateProtocol,
+			probeTargetHost,
+			probeTargetPort,
+			now,
+		); err != nil {
+			metaTx.Rollback()
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		if err := metaTx.Commit().Error; err != nil {
+			metaTx.Rollback()
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		response.WriteJSON(w, response.OKEmpty())
 		return
 	}
 	if err := h.resolveTunnelRelayAuth(nil, runtimeState, true); err != nil {
@@ -1430,7 +1609,7 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 			runtimePending = errors.Join(runtimePending, applyErr)
 		}
 		if applyErr != nil && !isTunnelRuntimePending(applyErr) {
-			updateProtocol := "tls"
+			updateProtocol := "tcp"
 			if len(runtimeState.InNodes) > 0 && strings.TrimSpace(runtimeState.InNodes[0].Protocol) != "" {
 				updateProtocol = strings.TrimSpace(runtimeState.InNodes[0].Protocol)
 			}
@@ -1629,21 +1808,8 @@ func (h *Handler) validateForwardPortAvailabilityTx(tx *gorm.DB, node *nodeRecor
 	if h == nil || h.repo == nil || tx == nil || node == nil || port <= 0 {
 		return nil
 	}
-	pendingPorts, err := h.repo.PendingTunnelCleanupPortsTx(tx, node.ID, 0)
-	if err != nil {
-		return err
-	}
-	for _, reserved := range pendingPorts {
-		if reserved == port {
-			return fmt.Errorf("节点 %s 端口 %d 仍在等待旧运行时清理", node.Name, port)
-		}
-	}
-	occupied, err := h.repo.HasOtherForwardOnNodePortTx(tx, node.ID, port, currentForwardID)
-	if err != nil {
-		return err
-	}
-	if occupied {
-		return fmt.Errorf("节点 %s 端口 %d 已被其他转发占用", node.Name, port)
+	if err := h.repo.CheckForwardPortAvailabilityTx(tx, node.ID, port, currentForwardID); err != nil {
+		return fmt.Errorf("节点 %s %w", node.Name, err)
 	}
 	return nil
 }
@@ -1800,6 +1966,7 @@ func (h *Handler) isSequentialPortEnabled() bool {
 }
 
 func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -1810,6 +1977,13 @@ func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := h.lockTunnelLifecycle(id)
 	defer unlock()
+	if blockMsg, err := h.checkTunnelDeleteBlocked(id); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	} else if blockMsg != "" {
+		response.WriteJSON(w, response.Err(409, blockMsg))
+		return
+	}
 	if err := h.cleanupFederationRuntime(id); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -1859,8 +2033,15 @@ func (h *Handler) tunnelUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
+	now := time.Now().UnixMilli()
 	for _, t := range req.Tunnels {
-		h.repo.UpdateTunnelOrder(t.ID, t.Inx, time.Now().UnixMilli())
+		if t.ID <= 0 {
+			continue
+		}
+		if err := h.repo.UpdateTunnelOrder(t.ID, t.Inx, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, "保存隧道排序失败: "+err.Error()))
+			return
+		}
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -1881,6 +2062,15 @@ func (h *Handler) tunnelBatchDelete(w http.ResponseWriter, r *http.Request) {
 			if _, err := h.getTunnelRecord(id); err != nil {
 				fail++
 				failures = appendBatchFailure(failures, id, tunnelName, err)
+				return
+			}
+			if blockMsg, err := h.checkTunnelDeleteBlocked(id); err != nil {
+				fail++
+				failures = appendBatchFailure(failures, id, tunnelName, err)
+				return
+			} else if blockMsg != "" {
+				fail++
+				failures = appendBatchFailureReason(failures, id, tunnelName, blockMsg)
 				return
 			}
 			if err := h.cleanupFederationRuntime(id); err != nil {
@@ -2055,6 +2245,10 @@ func (h *Handler) redeployTunnelAndForwardsLocked(tunnelID int64) error {
 		return err
 	}
 	for i := range forwards {
+		if forwards[i].Status != 1 {
+			_ = h.controlForwardServices(&forwards[i], "PauseService", true)
+			continue
+		}
 		if err := h.syncForwardServices(&forwards[i], "UpdateService", true); err != nil {
 			return err
 		}
@@ -2292,6 +2486,7 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	var req map[string]interface{}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
@@ -2303,7 +2498,7 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tunnelID := asInt64(req["tunnelId"], 0)
-	groupID := asInt64(req["groupId"], 0)
+	groupID := asInt64(req["pageGroupId"], asInt64(req["groupId"], 0))
 	direct := tunnelID <= 0
 	var tunnel *tunnelRecord
 	if direct {
@@ -2334,6 +2529,10 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	remoteAddr := asString(req["remoteAddr"])
 	if name == "" || remoteAddr == "" {
 		response.WriteJSON(w, response.ErrDefault("转发名称和目标地址不能为空"))
+		return
+	}
+	if err := h.validatePersonalSingleLanding(remoteAddr, ""); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	if err := validateIPv4OnlyRemoteTargets(r.Context(), remoteAddr); err != nil {
@@ -2370,7 +2569,11 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	port := asInt(req["inPort"], 0)
+	port, err := parseOptionalPort(req["inPort"])
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	// A zero port is allocated and persisted atomically by the repository.
 	entryNodes := make([]int64, 0, 1)
 	isNftTunnel := false
@@ -2415,6 +2618,14 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		if err := h.repo.ValidateForwardPageGroup(groupID, kind, identityID); err != nil {
 			response.WriteJSON(w, response.ErrDefault("所选业务分组与实际路径不一致"))
 			return
+		}
+		if group, gErr := h.repo.GetForwardPageGroup(groupID); gErr == nil && group != nil && strings.TrimSpace(group.Protocol) != "" {
+			rawReqProto := strings.TrimSpace(asString(req["protocol"]))
+			if rawReqProto != "" && protocol != group.Protocol {
+				response.WriteJSON(w, response.Err(409, "业务协议必须与所属分组协议一致"))
+				return
+			}
+			protocol = group.Protocol
 		}
 	}
 	if isNftTunnel {
@@ -2469,16 +2680,31 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	proxyProtocol := asInt(req["proxyProtocol"], 0)
 	proxyProtocolReceive := asInt(req["proxyProtocolReceive"], 0)
 	proxyProtocolSend := asInt(req["proxyProtocolSend"], proxyProtocol)
+	trafficLimitBytes, hasTrafficLimit, limitErr := parseBusinessTrafficLimitFromMap(req)
+	if limitErr != nil {
+		response.WriteJSON(w, response.Err(500, limitErr.Error()))
+		return
+	}
 
 	var forwardID int64
 	if direct {
 		forwardID, err = h.repo.CreateDirectForwardTx(userID, userName, name, protocol, remoteAddr, defaultString(asString(req["strategy"]), "fifo"), now, inx, entryNodes[0], port, inIp, nullableInt(speedID), maxConn, ipMaxConn, nullableInt(ipSpeedID), proxyProtocol, proxyProtocolReceive, proxyProtocolSend, h.isSequentialPortEnabled())
 	} else {
-		forwardID, err = h.repo.CreateForwardTx(userID, userName, name, tunnelID, remoteAddr, defaultString(asString(req["strategy"]), "fifo"), now, inx, entryNodes, port, inIp, nullableInt(speedID), maxConn, ipMaxConn, nullableInt(ipSpeedID), proxyProtocol, proxyProtocolReceive, proxyProtocolSend, h.isSequentialPortEnabled())
+		forwardID, err = h.repo.CreateForwardWithProtocolTx(userID, userName, name, tunnelID, protocol, remoteAddr, defaultString(asString(req["strategy"]), "fifo"), now, inx, entryNodes, port, inIp, nullableInt(speedID), maxConn, ipMaxConn, nullableInt(ipSpeedID), proxyProtocol, proxyProtocolReceive, proxyProtocolSend, h.isSequentialPortEnabled())
 	}
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if groupID > 0 {
+		_ = h.repo.SetForwardPageGroupID(forwardID, groupID)
+	}
+	if hasTrafficLimit && trafficLimitBytes > 0 {
+		if err := h.repo.UpdateForwardTrafficLimit(forwardID, trafficLimitBytes, now); err != nil {
+			_ = h.deleteForwardByID(forwardID)
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
 	}
 	createdForward, err := h.getForwardRecord(forwardID)
 	if err != nil {
@@ -2491,10 +2717,12 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
+	h.onBusinessLifecycleChange(businessHealthTypeForward, forwardID, "created")
 	response.WriteJSON(w, response.OKEmpty())
 }
 
 func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	var req map[string]interface{}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
@@ -2523,7 +2751,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tunnelID := asInt64(req["tunnelId"], forward.TunnelID)
-	groupID := asInt64(req["groupId"], 0)
+	groupID := asInt64(req["pageGroupId"], asInt64(req["groupId"], forward.PageGroupID))
 	direct := forward.TunnelID <= 0
 	var tunnel *tunnelRecord
 	if direct {
@@ -2563,6 +2791,10 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	if remoteAddr == "" {
 		remoteAddr = forward.RemoteAddr
 	}
+	if err := h.validatePersonalSingleLanding(remoteAddr, forward.RemoteAddr); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if remoteAddr != forward.RemoteAddr {
 		if err := validateIPv4OnlyRemoteTargets(r.Context(), remoteAddr); err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -2586,7 +2818,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault("前置入口不存在"))
 			return
 		}
-		if node.Status != 1 {
+		if forward.Status == 1 && node.Status != 1 {
 			response.WriteJSON(w, response.ErrDefault("前置入口不在线"))
 			return
 		}
@@ -2606,6 +2838,14 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := h.repo.ValidateForwardPageGroup(groupID, kind, identityID); err != nil {
 			response.WriteJSON(w, response.ErrDefault("所选业务分组与实际路径不一致"))
 			return
+		}
+		if group, gErr := h.repo.GetForwardPageGroup(groupID); gErr == nil && group != nil && strings.TrimSpace(group.Protocol) != "" {
+			rawReqProto := strings.TrimSpace(asString(req["protocol"]))
+			if rawReqProto != "" && protocol != group.Protocol {
+				response.WriteJSON(w, response.Err(409, "业务协议必须与所属分组协议一致"))
+				return
+			}
+			protocol = group.Protocol
 		}
 	}
 	if isNftTunnel {
@@ -2664,9 +2904,13 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	port := asInt(req["inPort"], 0)
-	_, hasRequestedPort := req["inPort"]
-	autoPortRequested := hasRequestedPort && port <= 0
+	rawInPort, hasRequestedPort := req["inPort"]
+	port, err := parseOptionalPort(rawInPort)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	autoPortRequested := hasRequestedPort && port == 0
 	if port <= 0 && !autoPortRequested {
 		minPort := h.repo.GetMinForwardPort(id)
 		if minPort.Valid {
@@ -2739,6 +2983,11 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	proxyProtocol := asInt(req["proxyProtocol"], forward.ProxyProtocol)
 	proxyProtocolReceive := asInt(req["proxyProtocolReceive"], forward.ProxyProtocolReceive)
 	proxyProtocolSend := asInt(req["proxyProtocolSend"], forward.ProxyProtocolSend)
+	trafficLimitBytes, hasTrafficLimit, limitErr := parseBusinessTrafficLimitFromMap(req)
+	if limitErr != nil {
+		response.WriteJSON(w, response.Err(500, limitErr.Error()))
+		return
+	}
 
 	if err := h.repo.UpdateForward(id, name, tunnelID, remoteAddr, strategy, now, newSpeedID, maxConn, ipMaxConn, newIPSpeedID, proxyProtocol, proxyProtocolReceive, proxyProtocolSend); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -2748,6 +2997,13 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		h.rollbackForwardMutation(forward, oldPorts)
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if hasTrafficLimit {
+		if err := h.repo.UpdateForwardTrafficLimit(id, trafficLimitBytes, now); err != nil {
+			h.rollbackForwardMutation(forward, oldPorts)
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
 	}
 	if autoPortRequested {
 		entries := buildForwardPortEntriesWithPreservedInIP(fwdEntryNodes, oldPorts, 0)
@@ -2802,13 +3058,40 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(tunnelServiceBindRetryDelay)
 	}
 
-	updatedForward, syncWarnings, err := h.syncForwardServicesWithAutoPortRetry(updatedForward, direct, autoPortRequested)
-	if err != nil {
-		h.rollbackForwardMutation(forward, oldPorts)
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
+	portsChanged := autoPortRequested
+	if !portsChanged {
+		for _, oldPort := range oldPorts {
+			if port > 0 && oldPort.Port != port {
+				portsChanged = true
+				break
+			}
+			if hasInIP && strings.TrimSpace(oldPort.InIP) != strings.TrimSpace(inIp) {
+				portsChanged = true
+				break
+			}
+		}
 	}
-	warnings = append(warnings, syncWarnings...)
+	runtimeConfigChanged := runtimePlacementChanged || protocolChanged || portsChanged ||
+		strings.TrimSpace(remoteAddr) != strings.TrimSpace(forward.RemoteAddr) ||
+		strings.TrimSpace(strategy) != strings.TrimSpace(forward.Strategy) ||
+		newSpeedID != forward.SpeedID ||
+		newIPSpeedID != forward.IPSpeedID ||
+		maxConn != forward.MaxConn ||
+		ipMaxConn != forward.IPMaxConn ||
+		proxyProtocol != forward.ProxyProtocol ||
+		proxyProtocolReceive != forward.ProxyProtocolReceive ||
+		proxyProtocolSend != forward.ProxyProtocolSend
+
+	if updatedForward != nil && updatedForward.Status == 1 && runtimeConfigChanged {
+		var syncWarnings []string
+		updatedForward, syncWarnings, err = h.syncForwardServicesWithAutoPortRetry(updatedForward, direct, autoPortRequested)
+		if err != nil {
+			h.rollbackForwardMutation(forward, oldPorts)
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		warnings = append(warnings, syncWarnings...)
+	}
 
 	// Best-effort cleanup for old entry nodes after a successful tunnel switch.
 	// Avoid cleaning nodes that are still used by the updated forward.
@@ -2823,6 +3106,15 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if hasTrafficLimit && updatedForward != nil && updatedForward.Status == 1 && isBusinessTrafficExceeded(updatedForward.InFlow, updatedForward.OutFlow, trafficLimitBytes) {
+		if ctrlErr := h.controlForwardServices(updatedForward, "PauseService", false); ctrlErr != nil {
+			warnings = append(warnings, fmt.Sprintf("流量限制已达上限，暂停运行时告警: %v", ctrlErr))
+		}
+		_ = h.repo.MarkForwardTrafficLimitPaused(id, time.Now().UnixMilli())
+		h.onBusinessLifecycleChange(businessHealthTypeForward, id, "limit_paused")
+	} else if updatedForward != nil && updatedForward.Status == 1 && runtimeConfigChanged {
+		h.onBusinessLifecycleChange(businessHealthTypeForward, id, "path_changed")
+	}
 	if len(warnings) > 0 {
 		response.WriteJSON(w, response.OK(map[string]interface{}{"warnings": warnings}))
 		return
@@ -2831,10 +3123,17 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardDelete(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
+	unlockForward := h.lockForwardLifecycle(id)
+	defer unlockForward()
 	forward, _, _, err := h.resolveForwardAccess(r, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
@@ -2872,10 +3171,16 @@ func (h *Handler) forwardDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
+	unlockForward := h.lockForwardLifecycle(id)
+	defer unlockForward()
 	forward, _, _, err := h.resolveForwardAccess(r, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
@@ -2892,6 +3197,7 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	h.onBusinessLifecycleChange(businessHealthTypeForward, id, "deleted")
 	_ = h.repo.DeleteNftRuleBindingsByForward(id)
 	if nftMode, entryNodeIDs, modeErr := h.tunnelUsesNftables(forward.TunnelID); modeErr == nil && nftMode && len(entryNodeIDs) > 0 {
 		if err := h.reconcileNftablesNodeByRequest(entryNodeIDs[0]); err != nil {
@@ -2903,10 +3209,17 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardPause(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
+	unlockForward := h.lockForwardLifecycle(id)
+	defer unlockForward()
 	forward, _, _, err := h.resolveForwardAccess(r, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
@@ -2921,10 +3234,15 @@ func (h *Handler) forwardPause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.repo.UpdateForwardStatus(id, 0, time.Now().UnixMilli())
+	h.onBusinessLifecycleChange(businessHealthTypeForward, id, "paused")
 	response.WriteJSON(w, response.OKEmpty())
 }
 
 func (h *Handler) forwardResetFlow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
@@ -2945,10 +3263,17 @@ func (h *Handler) forwardResetFlow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardResume(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
+	unlockForward := h.lockForwardLifecycle(id)
+	defer unlockForward()
 	forward, _, _, err := h.resolveForwardAccess(r, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
@@ -2959,18 +3284,49 @@ func (h *Handler) forwardResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UnixMilli()
+	if isBusinessTrafficExceeded(forward.InFlow, forward.OutFlow, forward.TrafficLimitBytes) {
+		response.WriteJSON(w, response.ErrDefault(BusinessTrafficLimitExceededMessage))
+		return
+	}
 	if forward.TunnelID > 0 {
 		if err := h.ensureUserTunnelForwardAllowed(forward.UserID, forward.TunnelID, now); err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
+	} else if err := h.ensureUserDirectForwardAllowed(forward.UserID, now); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
 	}
-	if err := h.controlForwardServices(forward, "ResumeService", false); err != nil {
+	if err := h.resumeForwardServices(forward); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	_ = h.repo.UpdateForwardStatus(id, 1, now)
+	_ = h.repo.ClearForwardLimitPaused(id, now)
+	h.onBusinessLifecycleChange(businessHealthTypeForward, id, "resumed")
 	response.WriteJSON(w, response.OKEmpty())
+}
+
+// resumeForwardServices pushes the latest DB-backed forward config to the entry
+// agent via UpdateService so edits made while paused (for example landing target
+// or protocol updates) take effect immediately upon resume instead of reviving
+// stale runtime configuration.
+func (h *Handler) resumeForwardServices(forward *forwardRecord) error {
+	if forward == nil {
+		return errors.New("invalid forward context")
+	}
+	// Pass a copy with Status=1 so syncForwardServices does not treat the
+	// about-to-be-resumed forward as paused and immediately follow UpdateService
+	// with PauseService.
+	resumed := *forward
+	resumed.Status = 1
+	if err := h.syncForwardServices(&resumed, "UpdateService", true); err != nil {
+		if isNodeOfflineOrTimeoutError(err) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
@@ -3002,6 +3358,15 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	actorUserID, actorRole, authErr := userRoleFromRequest(r)
+	if authErr != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
 	var req struct {
 		Forwards []struct {
 			ID  int64 `json:"id"`
@@ -3013,12 +3378,29 @@ func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, f := range req.Forwards {
-		h.repo.UpdateForwardOrder(f.ID, f.Inx, time.Now().UnixMilli())
+		if f.ID <= 0 {
+			continue
+		}
+		if _, accessErr := h.ensureForwardAccessByActor(actorUserID, actorRole, f.ID); accessErr != nil {
+			response.WriteJSON(w, response.Err(403, "权限不足，无法修改其他用户的转发排序"))
+			return
+		}
+	}
+	now := time.Now().UnixMilli()
+	for _, f := range req.Forwards {
+		if f.ID <= 0 {
+			continue
+		}
+		h.repo.UpdateForwardOrder(f.ID, f.Inx, now)
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 
 func (h *Handler) forwardBatchDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -3073,6 +3455,10 @@ func (h *Handler) forwardBatchDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardBatchPause(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -3108,6 +3494,10 @@ func (h *Handler) forwardBatchPause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -3134,8 +3524,17 @@ func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
 				failures = appendBatchFailure(failures, id, forward.Name, err)
 				continue
 			}
+		} else if err := h.ensureUserDirectForwardAllowed(forward.UserID, now); err != nil {
+			f++
+			failures = appendBatchFailure(failures, id, forward.Name, err)
+			continue
 		}
-		if err := h.controlForwardServices(forward, "ResumeService", false); err != nil {
+		if isBusinessTrafficExceeded(forward.InFlow, forward.OutFlow, forward.TrafficLimitBytes) {
+			f++
+			failures = appendBatchFailure(failures, id, forward.Name, errors.New(BusinessTrafficLimitExceededMessage))
+			continue
+		}
+		if err := h.resumeForwardServices(forward); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 			continue
@@ -3144,6 +3543,8 @@ func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 		} else {
+			_ = h.repo.ClearForwardLimitPaused(id, now)
+			h.onBusinessLifecycleChange(businessHealthTypeForward, id, "resumed")
 			s++
 		}
 	}
@@ -3151,6 +3552,10 @@ func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardBatchRedeploy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -3199,6 +3604,10 @@ func (h *Handler) forwardBatchRedeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardBatchChangeTunnel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
 	var req struct {
 		ForwardIDs     []int64 `json:"forwardIds"`
 		TargetTunnelID int64   `json:"targetTunnelId"`
@@ -3735,11 +4144,11 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 			}
 			nodeIDs = append(nodeIDs, nodeID)
 			port := asInt(item["port"], 0)
+			isRemote, remoteErr := h.repo.IsRemoteNodeTx(tx, nodeID)
+			if remoteErr != nil {
+				return nil, remoteErr
+			}
 			if port <= 0 {
-				isRemote, remoteErr := h.repo.IsRemoteNodeTx(tx, nodeID)
-				if remoteErr != nil {
-					return nil, remoteErr
-				}
 				if !isRemote {
 					var err error
 					if excludeTunnelID > 0 {
@@ -3750,6 +4159,10 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 					if err != nil {
 						return nil, err
 					}
+				}
+			} else if !isRemote {
+				if err := h.repo.CheckTunnelNodePortAvailabilityTx(tx, nodeID, port, excludeTunnelID); err != nil {
+					return nil, err
 				}
 			}
 			protocol, err := normalizeTunnelTransport(asString(item["protocol"]))
@@ -4103,7 +4516,7 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 		resourceKey := federationRuntimeResourceKey(state.TunnelID, outNode.NodeID, 3, 0)
 		reserveReq := client.RuntimeReservePortRequest{
 			ResourceKey:   resourceKey,
-			Protocol:      defaultString(outNode.Protocol, "tls"),
+			Protocol:      defaultString(outNode.Protocol, "tcp"),
 			RequestedPort: outNode.Port,
 		}
 		reserveRes, err := fc.ReservePort(remoteURL, remoteToken, localDomain, reserveReq)
@@ -4131,7 +4544,7 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 			ResourceKey:   resourceKey,
 			Role:          "exit",
 			RelayAuth:     outNode.RelayAuth,
-			Protocol:      defaultString(outNode.Protocol, "tls"),
+			Protocol:      defaultString(outNode.Protocol, "tcp"),
 			Strategy:      defaultString(outNode.Strategy, "round"),
 		}
 		applyRes, err := fc.ApplyRole(remoteURL, remoteToken, localDomain, applyReq)
@@ -4175,7 +4588,7 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 			resourceKey := federationRuntimeResourceKey(state.TunnelID, chainNode.NodeID, 2, hopIdx+1)
 			reserveReq := client.RuntimeReservePortRequest{
 				ResourceKey:   resourceKey,
-				Protocol:      defaultString(chainNode.Protocol, "tls"),
+				Protocol:      defaultString(chainNode.Protocol, "tcp"),
 				RequestedPort: chainNode.Port,
 			}
 			reserveRes, err := fc.ReservePort(remoteURL, remoteToken, localDomain, reserveReq)
@@ -4221,7 +4634,7 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 					Host:      host,
 					RelayAuth: target.RelayAuth,
 					Port:      target.Port,
-					Protocol:  defaultString(target.Protocol, "tls"),
+					Protocol:  defaultString(target.Protocol, "tcp"),
 				})
 			}
 
@@ -4230,7 +4643,7 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 				ResourceKey:   resourceKey,
 				Role:          "middle",
 				RelayAuth:     chainNode.RelayAuth,
-				Protocol:      defaultString(chainNode.Protocol, "tls"),
+				Protocol:      defaultString(chainNode.Protocol, "tcp"),
 				Strategy:      runtimeStrategyForTargets(chainNode, nextTargets),
 				Targets:       applyTargets,
 			}
@@ -4592,11 +5005,11 @@ func (h *Handler) applyRemoteBestExitChainOrder(tunnelID, ownerNodeID int64, own
 			Host:      host,
 			RelayAuth: target.RelayAuth,
 			Port:      target.Port,
-			Protocol:  defaultString(target.Protocol, "tls"),
+			Protocol:  defaultString(target.Protocol, "tcp"),
 		})
 	}
 
-	ownerRuntimeNode := tunnelRuntimeNode{NodeID: ownerNodeID, Protocol: "tls", Strategy: "round", ChainType: 2}
+	ownerRuntimeNode := tunnelRuntimeNode{NodeID: ownerNodeID, Protocol: "tcp", Strategy: "round", ChainType: 2}
 	if chainRows, listErr := h.repo.ListChainNodesForTunnel(tunnelID); listErr == nil {
 		for _, row := range chainRows {
 			if row.NodeID == ownerNodeID && row.ChainType == 2 {
@@ -4639,7 +5052,7 @@ func (h *Handler) applyRemoteBestExitChainOrder(tunnelID, ownerNodeID int64, own
 		ResourceKey: strings.TrimSpace(binding.ResourceKey),
 		RelayAuth:   credentials,
 		Role:        "middle",
-		Protocol:    defaultString(ownerRuntimeNode.Protocol, "tls"),
+		Protocol:    defaultString(ownerRuntimeNode.Protocol, "tcp"),
 		Strategy:    runtimeStrategyForTargets(ownerRuntimeNode, targets),
 		Targets:     applyTargets,
 	})
@@ -4716,7 +5129,7 @@ func (h *Handler) rollbackTunnelRuntime(chainNodeIDs, serviceNodeIDs []int64, tu
 		return
 	}
 	if protocol == "" {
-		protocol = "tls"
+		protocol = "tcp"
 	}
 	seenServices := make(map[int64]struct{})
 	serviceNames := tunnelRuntimeServiceNames(tunnelID)
@@ -4790,7 +5203,7 @@ func buildTunnelChainConfig(tunnelID int64, fromNodeID int64, targets []tunnelRu
 		if port <= 0 {
 			return nil, errors.New("节点端口不能为空")
 		}
-		protocol := defaultString(target.Protocol, "tls")
+		protocol := defaultString(target.Protocol, "tcp")
 		connector := map[string]interface{}{
 			"type": "relay",
 		}
@@ -4868,7 +5281,7 @@ func buildTunnelChainServiceConfig(tunnelID int64, chainNode tunnelRuntimeNode, 
 	if node == nil {
 		return nil
 	}
-	protocol := defaultString(chainNode.Protocol, "tls")
+	protocol := defaultString(chainNode.Protocol, "tcp")
 	handlerCfg := map[string]interface{}{
 		"type": "relay",
 	}
@@ -4896,9 +5309,15 @@ func buildTunnelChainServiceConfig(tunnelID int64, chainNode tunnelRuntimeNode, 
 	if nextHopCandidateCount > 1 {
 		handlerCfg["retries"] = nextHopCandidateCount - 1
 	}
+	listenHost := strings.TrimSpace(chainNode.ConnectIP)
+	if listenHost == "" ||
+		listenHost == strings.TrimSpace(node.ServerIP) ||
+		listenHost == strings.TrimSpace(node.ServerIPv4) {
+		listenHost = node.TCPListenAddr
+	}
 	service := map[string]interface{}{
 		"name":     fmt.Sprintf("tunnel_%d", tunnelID),
-		"addr":     processServerAddress(fmt.Sprintf("%s:%d", defaultString(strings.TrimSpace(chainNode.ConnectIP), node.TCPListenAddr), chainNode.Port)),
+		"addr":     processServerAddress(fmt.Sprintf("%s:%d", defaultString(listenHost, "0.0.0.0"), chainNode.Port)),
 		"handler":  handlerCfg,
 		"listener": buildTunnelListenerConfig(protocol),
 	}
@@ -4981,7 +5400,7 @@ func nodeDisplayName(node *nodeRecord) string {
 }
 
 func isTCPTunnelProtocol(protocol string) bool {
-	p := strings.ToLower(strings.TrimSpace(defaultString(protocol, "tls")))
+	p := strings.ToLower(strings.TrimSpace(defaultString(protocol, "tcp")))
 	return p == "tls" || p == "mtls" || p == "mtcp"
 }
 
@@ -4990,7 +5409,7 @@ func isKCPTunnelProtocol(protocol string) bool {
 }
 
 func isTLSTunnelProtocol(protocol string) bool {
-	return strings.EqualFold(strings.TrimSpace(defaultString(protocol, "tls")), "tls")
+	return strings.EqualFold(strings.TrimSpace(defaultString(protocol, "tcp")), "tls")
 }
 
 func buildTunnelDialerConfig(protocol string) map[string]interface{} {
@@ -5186,6 +5605,12 @@ func (h *Handler) replaceTunnelChainsTx(tx *gorm.DB, tunnelID int64, req map[str
 }
 
 func (h *Handler) deleteNodeByID(id int64) error {
+	if h == nil || h.repo == nil {
+		return errors.New("repository not initialized")
+	}
+	if err := h.repo.CheckNodeDeleteBlocked(id); err != nil {
+		return err
+	}
 	return h.repo.DeleteNodeCascade(id)
 }
 
@@ -5864,21 +6289,8 @@ func (h *Handler) validateForwardPortAvailability(node *nodeRecord, port int, cu
 	if h == nil || h.repo == nil || node == nil || port <= 0 {
 		return nil
 	}
-	pendingPorts, err := h.repo.PendingTunnelCleanupPortsTx(nil, node.ID, 0)
-	if err != nil {
-		return err
-	}
-	for _, reserved := range pendingPorts {
-		if reserved == port {
-			return fmt.Errorf("节点 %s 端口 %d 仍在等待旧运行时清理", node.Name, port)
-		}
-	}
-	occupied, err := h.repo.HasOtherForwardOnNodePort(node.ID, port, currentForwardID)
-	if err != nil {
-		return err
-	}
-	if occupied {
-		return fmt.Errorf("节点 %s 端口 %d 已被其他转发占用", node.Name, port)
+	if err := h.repo.CheckForwardPortAvailability(node.ID, port, currentForwardID); err != nil {
+		return fmt.Errorf("节点 %s %w", node.Name, err)
 	}
 	return nil
 }
@@ -5928,4 +6340,63 @@ func parsePortRangeMinMax(input string) (int, int) {
 		}
 	}
 	return minPort, maxPort
+}
+
+
+// parseOptionalPort validates an optional explicit port field.
+// Empty/nil/0 means auto-allocate (or preserve on update when key is absent).
+// Negative numbers, fractional floats, out-of-range integers, and non-numeric
+// values are strictly rejected instead of silently coerced to 0.
+func parseOptionalPort(raw interface{}) (int, error) {
+	if raw == nil {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" || s == "0" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, errors.New("入口端口必须为 1-65535 的整数")
+		}
+		return n, nil
+	case float64:
+		if v == 0 {
+			return 0, nil
+		}
+		if v >= 1 && v <= 65535 && float64(int(v)) == v {
+			return int(v), nil
+		}
+		return 0, errors.New("入口端口必须为 1-65535 的整数")
+	case int:
+		if v == 0 {
+			return 0, nil
+		}
+		if v >= 1 && v <= 65535 {
+			return v, nil
+		}
+		return 0, errors.New("入口端口必须为 1-65535 的整数")
+	case int64:
+		if v == 0 {
+			return 0, nil
+		}
+		if v >= 1 && v <= 65535 {
+			return int(v), nil
+		}
+		return 0, errors.New("入口端口必须为 1-65535 的整数")
+	case json.Number:
+		s := strings.TrimSpace(v.String())
+		if s == "" || s == "0" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, errors.New("入口端口必须为 1-65535 的整数")
+		}
+		return n, nil
+	default:
+		return 0, errors.New("入口端口必须为 1-65535 的整数")
+	}
 }

@@ -1,6 +1,7 @@
 import type {
   ForwardApiItem,
   NodeApiItem,
+  RuleUsageSummaryApiData,
   TrafficSummaryApiData,
 } from "@/api/types";
 
@@ -100,6 +101,7 @@ interface DashboardDataState {
   forwardList: DashboardForward[];
   statisticsFlows: DashboardStatisticsFlow[];
   trafficSummary: TrafficSummaryApiData;
+  ruleSummary: RuleUsageSummaryApiData;
   nodeExpiryReminders: DashboardNodeExpiryItem[];
   isAdmin: boolean;
   announcement: AnnouncementData | null;
@@ -114,6 +116,13 @@ const emptyTrafficSummary = (): TrafficSummaryApiData => ({
   tunnelFlow: 0,
   multiportFlow: 0,
   totalFlow: 0,
+});
+
+const emptyRuleSummary = (): RuleUsageSummaryApiData => ({
+  singlePortCount: 0,
+  tunnelForwardCount: 0,
+  multiportCount: 0,
+  totalCount: 0,
 });
 
 const checkExpirationNotifications = (
@@ -280,6 +289,8 @@ export const useDashboardData = (): DashboardDataState => {
   >([]);
   const [trafficSummary, setTrafficSummary] =
     useState<TrafficSummaryApiData>(emptyTrafficSummary);
+  const [ruleSummary, setRuleSummary] =
+    useState<RuleUsageSummaryApiData>(emptyRuleSummary);
   const [nodeExpiryReminders, setNodeExpiryReminders] = useState<
     DashboardNodeExpiryItem[]
   >([]);
@@ -299,6 +310,7 @@ export const useDashboardData = (): DashboardDataState => {
       forwards?: ForwardApiItem[];
       statisticsFlows?: DashboardStatisticsFlow[];
       trafficSummary?: TrafficSummaryApiData;
+      ruleSummary?: RuleUsageSummaryApiData;
     }) => {
       const normalizedTunnelPermissions = normalizeTunnelPermissions(
         data.tunnelPermissions || [],
@@ -314,6 +326,26 @@ export const useDashboardData = (): DashboardDataState => {
       setForwardList(normalizedForwards);
       setStatisticsFlows(data.statisticsFlows || []);
       setTrafficSummary(data.trafficSummary || emptyTrafficSummary());
+      if (data.ruleSummary) {
+        setRuleSummary({
+          singlePortCount: Number(data.ruleSummary.singlePortCount) || 0,
+          tunnelForwardCount: Number(data.ruleSummary.tunnelForwardCount) || 0,
+          multiportCount: Number(data.ruleSummary.multiportCount) || 0,
+          totalCount: Number(data.ruleSummary.totalCount) || 0,
+        });
+      } else {
+        const directCount = normalizedForwards.filter(
+          (item) => item.tunnelId === 0,
+        ).length;
+        const tunnelCount = normalizedForwards.length - directCount;
+
+        setRuleSummary({
+          singlePortCount: directCount,
+          tunnelForwardCount: tunnelCount,
+          multiportCount: 0,
+          totalCount: normalizedForwards.length,
+        });
+      }
 
       checkExpirationNotifications(
         data.userInfo || ({} as DashboardUserInfo),
@@ -492,6 +524,7 @@ export const useDashboardData = (): DashboardDataState => {
     forwardList,
     statisticsFlows,
     trafficSummary,
+    ruleSummary,
     nodeExpiryReminders,
     isAdmin,
     announcement,

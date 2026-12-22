@@ -22,6 +22,7 @@ import (
 )
 
 func TestForwardOwnerNamesFollowAccountRenames(t *testing.T) {
+	t.Setenv("DX3FV_PERSONAL_MODE", "false")
 	for _, database := range []string{"sqlite", "postgres"} {
 		t.Run(database, func(t *testing.T) {
 			for _, mode := range []string{"admin-name-only", "admin-name-and-password", "self-name-and-password"} {

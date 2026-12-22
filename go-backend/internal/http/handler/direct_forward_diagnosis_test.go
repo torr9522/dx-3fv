@@ -37,14 +37,14 @@ func TestDirectForwardDiagnosisUsesTCPAndLeavesUDPUnverified(t *testing.T) {
 		t.Fatal(err)
 	}
 	results, ok := payload["results"].([]map[string]interface{})
-	if !ok || len(results) != 2 {
+	if !ok || len(results) != 1 {
 		t.Fatalf("results = %#v", payload["results"])
 	}
 	if results[0]["status"] != "PASS" || results[0]["protocol"] != "tcp" || results[0]["method"] != "tcp_connect" {
 		t.Fatalf("TCP evidence = %#v", results[0])
 	}
-	if results[1]["status"] != "UNVERIFIED" || results[1]["protocol"] != "udp" || results[1]["method"] != "not_probed" {
-		t.Fatalf("UDP evidence = %#v", results[1])
+	if desc, _ := results[0]["description"].(string); desc == "" || desc == "前置入口(node_1)->目标(127.0.0.1:9000)" {
+		t.Fatalf("description leaked raw node_1: %q", desc)
 	}
 	if len(agent.commandsOfType("TcpPing")) != 1 {
 		t.Fatalf("expected one TCP probe, got %d", len(agent.commandsOfType("TcpPing")))

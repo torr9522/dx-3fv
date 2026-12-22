@@ -99,3 +99,13 @@ func (r *Repository) SaveBusinessHealthIfNewer(item *model.BusinessHealth) (bool
 	})
 	return updated, err
 }
+
+func (r *Repository) DeleteBusinessHealth(businessType string, businessID int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	if businessType == "" || businessID <= 0 {
+		return nil
+	}
+	return r.db.Where("business_type = ? AND business_id = ?", businessType, businessID).Delete(&model.BusinessHealth{}).Error
+}

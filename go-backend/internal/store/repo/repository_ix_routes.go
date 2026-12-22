@@ -54,11 +54,37 @@ func validateIXPathProfile(db *gorm.DB, profile *model.IXPathProfile) error {
 	return nil
 }
 
+var ErrIXPathProtocolLocked = errors.New("当前分组下已有业务，不能直接修改协议。如需使用其他协议，请创建新的分组。")
+
+func NormalizeIXPathProtocolMode(raw string, defaultIfEmpty bool) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		if defaultIfEmpty {
+			return "tcp_udp", nil
+		}
+		return "", nil
+	case "tcp":
+		return "tcp", nil
+	case "udp":
+		return "udp", nil
+	case "tcp_udp", "tcp+udp":
+		return "tcp_udp", nil
+	default:
+		return "", errors.New("业务协议必须是 TCP、TCP+UDP 或 UDP")
+	}
+}
+
 func (r *Repository) CreateIXPathProfile(profile *model.IXPathProfile) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
 	profile.Status = 1
+	normMode, err := NormalizeIXPathProtocolMode(profile.ProtocolMode, true)
+	if err != nil {
+		return err
+	}
+	profile.ProtocolMode = normMode
 	if err := validateIXPathProfile(r.db, profile); err != nil {
 		return err
 	}
@@ -89,10 +115,23 @@ func (r *Repository) UpdateIXPathProfile(profile *model.IXPathProfile) error {
 		if activeRoutes > 0 && identityChanged {
 			return errors.New("path Node and pool identities cannot change while active businesses exist")
 		}
+		nextProtocolMode := current.ProtocolMode
+		if strings.TrimSpace(profile.ProtocolMode) != "" {
+			normMode, err := NormalizeIXPathProtocolMode(profile.ProtocolMode, false)
+			if err != nil {
+				return err
+			}
+			if normMode != current.ProtocolMode {
+				if activeRoutes > 0 {
+					return ErrIXPathProtocolLocked
+				}
+				nextProtocolMode = normMode
+			}
+		}
 		return tx.Model(&model.IXPathProfile{}).Where("id = ?", profile.ID).Updates(map[string]interface{}{
 			"name": strings.TrimSpace(profile.Name), "entry_node_id": profile.EntryNodeID,
 			"ix_node_id": profile.IXNodeID, "entry_pool_id": profile.EntryPoolID,
-			"ix_pool_id": profile.IXPoolID, "status": profile.Status,
+			"ix_pool_id": profile.IXPoolID, "protocol_mode": nextProtocolMode, "status": profile.Status,
 			"updated_time": time.Now().UnixMilli(),
 		}).Error
 	})
@@ -235,7 +274,7 @@ func (r *Repository) GetIXRoute(id int64) (*model.IXRoute, error) {
 
 func (r *Repository) ListIXRoutes() ([]model.IXRoute, error) {
 	var routes []model.IXRoute
-	err := r.db.Where("desired_state <> ?", "deleted").Order("path_profile_id ASC, id ASC").Find(&routes).Error
+	err := r.db.Where("desired_state <> ?", "deleted").Order("path_profile_id ASC, created_time ASC, id ASC").Find(&routes).Error
 	return routes, err
 }
 
@@ -347,9 +386,52 @@ func (r *Repository) ListPendingIXRouteIDs() ([]int64, error) {
 }
 
 func (r *Repository) ListIXRouteIDsByNode(nodeID int64) ([]int64, error) {
-	var ids []int64
-	err := r.db.Model(&model.IXRouteRuntime{}).Where("node_id = ?", nodeID).Distinct().Order("route_id ASC").Pluck("route_id", &ids).Error
-	return ids, err
+	if r == nil || r.db == nil || nodeID <= 0 {
+		return nil, nil
+	}
+	seen := map[int64]bool{}
+	var runtimeIDs []int64
+	if err := r.db.Table("ix_route_runtime").
+		Joins("INNER JOIN ix_route ON ix_route.id = ix_route_runtime.route_id").
+		Where(
+			"ix_route_runtime.node_id = ? AND NOT (ix_route.desired_state = ? AND ix_route.observed_state = ? AND ix_route_runtime.desired_state = ? AND ix_route_runtime.observed_state = ? AND ix_route_runtime.applied = ?)",
+			nodeID, "deleted", "deleted", "deleted", "absent", false,
+		).
+		Distinct().
+		Pluck("ix_route_runtime.route_id", &runtimeIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range runtimeIDs {
+		if id > 0 {
+			seen[id] = true
+		}
+	}
+	// Also include active/pending IX routes bound via path profile even if
+	// ix_route_runtime rows have not been materialized yet.
+	var profileRouteIDs []int64
+	if err := r.db.Table("ix_route").
+		Joins("JOIN ix_path_profile ON ix_path_profile.id = ix_route.path_profile_id").
+		Where("ix_route.desired_state != ? AND (ix_path_profile.entry_node_id = ? OR ix_path_profile.ix_node_id = ?)", "deleted", nodeID, nodeID).
+		Distinct().
+		Pluck("ix_route.id", &profileRouteIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range profileRouteIDs {
+		if id > 0 {
+			seen[id] = true
+		}
+	}
+	ids := make([]int64, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	// Deterministic ascending order
+	for i := 1; i < len(ids); i++ {
+		for j := i; j > 0 && ids[j] < ids[j-1]; j-- {
+			ids[j], ids[j-1] = ids[j-1], ids[j]
+		}
+	}
+	return ids, nil
 }
 
 func (r *Repository) AddIXRouteFlowBatch(nodeID int64, deltas []IXRouteFlowDelta) error {
@@ -395,4 +477,27 @@ func addIXRouteFlowBatchWithReportTimeTx(tx *gorm.DB, nodeID int64, deltas []IXR
 		}
 	}
 	return nil
+}
+
+// PurgeOrphanIXRouteRuntimes idempotently deletes ix_route_runtime rows whose
+// parent ix_route record no longer exists (e.g., from legacy out-of-band SQL
+// cleanup). Active, paused, and valid soft-deleted routes are never touched.
+func (r *Repository) PurgeOrphanIXRouteRuntimes() (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, errors.New("repository not initialized")
+	}
+	res := r.db.Where("NOT EXISTS (SELECT 1 FROM ix_route WHERE ix_route.id = ix_route_runtime.route_id)").
+		Delete(&model.IXRouteRuntime{})
+	return res.RowsAffected, res.Error
+}
+
+// DeleteOrphanIXRouteRuntimesByRouteID removes runtime rows for a route_id only
+// when no parent ix_route exists.
+func (r *Repository) DeleteOrphanIXRouteRuntimesByRouteID(routeID int64) (int64, error) {
+	if r == nil || r.db == nil || routeID <= 0 {
+		return 0, nil
+	}
+	res := r.db.Where("route_id = ? AND NOT EXISTS (SELECT 1 FROM ix_route WHERE ix_route.id = ix_route_runtime.route_id)", routeID).
+		Delete(&model.IXRouteRuntime{})
+	return res.RowsAffected, res.Error
 }

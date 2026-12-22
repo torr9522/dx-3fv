@@ -243,6 +243,9 @@ func (r *Repository) AllocateIXPorts(req IXPortAllocationRequest) (*IXPortAlloca
 
 	var allocated IXPortAllocation
 	err = r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockPortAllocationTx(tx); err != nil {
+			return err
+		}
 		var pool model.IXPortPool
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&pool, req.PoolID).Error; err != nil {
 			return err
@@ -251,7 +254,7 @@ func (r *Repository) AllocateIXPorts(req IXPortAllocationRequest) (*IXPortAlloca
 			return errors.New("port pool is disabled")
 		}
 
-		candidates, err := ixPortCandidates(tx, &pool, req.RequestedPort, req.AutoMinPort, req.RandomAuto, protocols)
+		candidates, err := r.ixPortCandidates(tx, &pool, req.RequestedPort, req.AutoMinPort, req.RandomAuto, protocols)
 		if err != nil {
 			return err
 		}
@@ -302,12 +305,47 @@ func (r *Repository) AllocateIXPorts(req IXPortAllocationRequest) (*IXPortAlloca
 	return &allocated, nil
 }
 
-func ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPort int, randomAuto bool, protocols []string) ([]model.IXPortResource, error) {
+func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPort int, randomAuto bool, protocols []string) ([]model.IXPortResource, error) {
 	if pool.Kind == IXPoolKindNAT {
-		query := tx.Where("pool_id = ? AND excluded = ? AND verification_status = ?", pool.ID, false, "verified")
 		if requested > 0 {
-			query = query.Where("public_port = ?", requested)
+			if requested < pool.RangeStart || requested > pool.RangeEnd {
+				return nil, fmt.Errorf("指定端口 %d 超出 NAT 端口池允许范围 (%d-%d)", requested, pool.RangeStart, pool.RangeEnd)
+			}
+			var res model.IXPortResource
+			err := tx.Where("pool_id = ? AND public_port = ?", pool.ID, requested).First(&res).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("指定端口 %d 不在 NAT 端口池资源中", requested)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if res.Excluded {
+				reason := strings.TrimSpace(res.ReservedReason)
+				if reason != "" {
+					return nil, fmt.Errorf("指定端口 %d 为保留或排除端口 (%s)", requested, reason)
+				}
+				return nil, fmt.Errorf("指定端口 %d 为保留或排除端口", requested)
+			}
+			if res.VerificationStatus != "verified" {
+				return nil, fmt.Errorf("指定端口 %d 尚未通过映射校验", requested)
+			}
+			if containsIXProtocol(protocols, "tcp") && !res.TCPMapped {
+				return nil, fmt.Errorf("指定端口 %d 不支持 TCP 映射", requested)
+			}
+			if containsIXProtocol(protocols, "udp") && !res.UDPMapped {
+				return nil, fmt.Errorf("指定端口 %d 不支持 UDP 映射", requested)
+			}
+			occupied, err := r.ixPortAlreadyOwned(tx, pool.NodeID, res.InternalPort, protocols)
+			if err != nil {
+				return nil, err
+			}
+			if occupied {
+				return nil, fmt.Errorf("指定端口 %d 已被占用", requested)
+			}
+			return []model.IXPortResource{res}, nil
 		}
+
+		query := tx.Where("pool_id = ? AND excluded = ? AND verification_status = ?", pool.ID, false, "verified")
 		if containsIXProtocol(protocols, "tcp") {
 			query = query.Where("tcp_mapped = ?", true)
 		}
@@ -320,7 +358,7 @@ func ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPor
 		}
 		available := resources[:0]
 		for i := range resources {
-			occupied, err := ixPortAlreadyOwned(tx, pool.NodeID, resources[i].InternalPort, protocols)
+			occupied, err := r.ixPortAlreadyOwned(tx, pool.NodeID, resources[i].InternalPort, protocols)
 			if err != nil {
 				return nil, err
 			}
@@ -340,6 +378,9 @@ func ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPor
 	}
 	ports := make([]int, 0, pool.RangeEnd-autoStart+1)
 	if requested > 0 {
+		if requested == 22 {
+			return nil, errors.New("端口 22 为 SSH 保留端口，不可分配")
+		}
 		if requested < pool.RangeStart || requested > pool.RangeEnd {
 			return nil, errors.New("requested port is outside the eligible range")
 		}
@@ -367,8 +408,18 @@ func ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPor
 		if port == 22 {
 			continue
 		}
+		occupied, err := r.ixPortAlreadyOwned(tx, pool.NodeID, port, protocols)
+		if err != nil {
+			return nil, err
+		}
+		if occupied {
+			if requested > 0 {
+				return nil, fmt.Errorf("指定端口 %d 已被占用", requested)
+			}
+			continue
+		}
 		var resource model.IXPortResource
-		err := tx.Where("node_id = ? AND internal_port = ?", pool.NodeID, port).First(&resource).Error
+		err = tx.Where("node_id = ? AND internal_port = ?", pool.NodeID, port).First(&resource).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			now := time.Now().UnixMilli()
 			resource = model.IXPortResource{PoolID: pool.ID, NodeID: pool.NodeID, PublicPort: port, InternalPort: port, TCPMapped: true, UDPMapped: true, VerificationStatus: "local", CreatedTime: now, UpdatedTime: now}
@@ -385,13 +436,9 @@ func ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPor
 			return nil, err
 		}
 		if resource.PoolID != pool.ID || resource.Excluded {
-			continue
-		}
-		occupied, err := ixPortAlreadyOwned(tx, pool.NodeID, resource.InternalPort, protocols)
-		if err != nil {
-			return nil, err
-		}
-		if occupied {
+			if requested > 0 {
+				return nil, fmt.Errorf("指定端口 %d 为保留或排除端口", requested)
+			}
 			continue
 		}
 		// AllocateIXPorts holds the pool row lock for this transaction and only
@@ -406,15 +453,22 @@ func randomIXPortOrder(start, end int) ([]int, error) {
 	return randomPortOrder(start, end)
 }
 
-func ixPortAlreadyOwned(tx *gorm.DB, nodeID int64, port int, protocols []string) (bool, error) {
+func (r *Repository) ixPortAlreadyOwned(tx *gorm.DB, nodeID int64, port int, protocols []string) (bool, error) {
 	var count int64
+	var stPort int
+	if err := tx.Model(&model.Node{}).Select("speedtest_port").Where("id = ?", nodeID).Scan(&stPort).Error; err != nil {
+		return false, err
+	}
+	if stPort > 0 && stPort == port {
+		return true, nil
+	}
 	if err := tx.Model(&model.ForwardPort{}).Where("node_id = ? AND port = ?", nodeID, port).Count(&count).Error; err != nil {
 		return false, err
 	}
 	if count > 0 {
 		return true, nil
 	}
-	if err := tx.Model(&model.PeerShareRuntime{}).Where("node_id = ? AND port = ? AND status = ?", nodeID, port, 1).Count(&count).Error; err != nil {
+	if err := tx.Model(&model.PeerShareRuntime{}).Where("node_id = ? AND port = ? AND (status = ? OR release_pending <> 0)", nodeID, port, 1).Count(&count).Error; err != nil {
 		return false, err
 	}
 	if count > 0 {
@@ -426,7 +480,24 @@ func ixPortAlreadyOwned(tx *gorm.DB, nodeID int64, port int, protocols []string)
 	if count > 0 {
 		return true, nil
 	}
+	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, pending := range pendingPorts {
+		if pending == port {
+			return true, nil
+		}
+	}
 	for _, protocol := range protocols {
+		if err := tx.Model(&model.IXPortLease{}).
+			Where("node_id = ? AND internal_port = ? AND protocol = ? AND state IN ?", nodeID, port, protocol, []string{"active", "releasing", "pending_release"}).
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
 		if err := tx.Model(&model.IXPortObservation{}).
 			Where("node_id = ? AND internal_port = ? AND protocol = ? AND state IN ?", nodeID, port, protocol, []string{"listening", "in_use", "conflict"}).
 			Count(&count).Error; err != nil {

@@ -1,8 +1,10 @@
+import { SpeedtestModal } from "@/components/speedtest/SpeedtestCenter";
+import { compareByCreatedTimeAsc, pruneCollapsedGroupMap } from "@/utils/group-collapse-storage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
-  CirclePause,
-  CirclePlay,
+  Play,
+  Square,
   Activity,
   Pencil,
   Route as RouteIcon,
@@ -21,7 +23,6 @@ import {
   getIXPortPools,
   getIXPortResources,
   getIXRoutes,
-  getLatestIXRouteDiagnosis,
   getNodeList,
   pauseIXRoute,
   reconcileIXRoute,
@@ -36,7 +37,9 @@ import {
   type IXRouteDiagnosisApiItem,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { filterEntryNodes, filterIXNodes, NO_ENTRY_NODES_HINT, NO_IX_NODES_HINT } from "@/utils/node-role";
 import { CopyableEntryValue } from "@/components/copyable-entry-value";
+import { needsIXRouteConfigSync } from "@/pages/multiport-sync";
 import { BusinessHealthSummary } from "@/components/business-health-summary";
 import {
   DiagnosisResultView,
@@ -61,6 +64,11 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { formatTraffic } from "@/utils/traffic";
+import {
+  formatTrafficLimitGb,
+  parseTrafficLimitGbInput,
+  trafficLimitBytesToGbInput,
+} from "@/utils/traffic-limit";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import {
   isPathCollapsed,
@@ -78,6 +86,7 @@ import {
 interface NodeOption {
   id: number;
   name: string;
+  role?: string;
   serverIp?: string;
   serverIpV4?: string;
 }
@@ -89,6 +98,7 @@ const emptyPathForm = {
   ixNodeId: 0,
   entryPoolId: 0,
   ixPoolId: 0,
+  protocolMode: "tcp_udp" as "tcp" | "udp" | "tcp_udp" | "",
   status: 1,
 };
 
@@ -100,6 +110,7 @@ const emptyRouteForm = {
   ixPort: "",
   landingHost: "",
   landingPort: "",
+  trafficLimitGb: "",
   protocolMode: "tcp_udp" as IXRouteApiItem["protocolMode"],
 };
 
@@ -111,8 +122,8 @@ const protocolLabel: Record<IXRouteApiItem["protocolMode"], string> = {
 
 const protocolModes: IXRouteApiItem["protocolMode"][] = [
   "tcp",
-  "udp",
   "tcp_udp",
+  "udp",
 ];
 
 const validOptionalPort = (value: string) => {
@@ -136,11 +147,13 @@ export default function MultiportPage() {
   const [routes, setRoutes] = useState<IXRouteApiItem[]>([]);
   const [pathModalOpen, setPathModalOpen] = useState(false);
   const [routeModalOpen, setRouteModalOpen] = useState(false);
+  const [speedtestPath, setSpeedtestPath] = useState<{ src: number; dst: number; name: string } | null>(null);
   const [deletePath, setDeletePath] = useState<IXPathProfileApiItem | null>(
     null,
   );
   const [deleteRoute, setDeleteRoute] = useState<IXRouteApiItem | null>(null);
   const [resetRoute, setResetRoute] = useState<IXRouteApiItem | null>(null);
+  const [syncRoute, setSyncRoute] = useState<IXRouteApiItem | null>(null);
   const [diagnosisRoute, setDiagnosisRoute] = useState<IXRouteApiItem | null>(
     null,
   );
@@ -156,6 +169,13 @@ export default function MultiportPage() {
       "dx3fv-multiport-collapsed-paths",
       {},
     );
+  useEffect(() => {
+    if (paths.length > 0) {
+      setCollapsedPaths((prev) =>
+        pruneCollapsedGroupMap(prev, paths.map((p) => p.id)),
+      );
+    }
+  }, [paths, setCollapsedPaths]);
 
   const nodeById = useMemo(
     () => new Map(nodes.map((node) => [node.id, node])),
@@ -277,6 +297,7 @@ export default function MultiportPage() {
       ixNodeId: path.ixNodeId,
       entryPoolId: path.entryPoolId,
       ixPoolId: path.ixPoolId,
+      protocolMode: (path.protocolMode as "tcp" | "udp" | "tcp_udp" | "") || "",
       status: path.status,
     });
     setPathModalOpen(true);
@@ -307,6 +328,7 @@ export default function MultiportPage() {
           ixNodeId: pathForm.ixNodeId,
           entryPoolId: pathForm.entryPoolId,
           ixPoolId: pathForm.ixPoolId,
+          protocolMode: pathForm.protocolMode || "tcp_udp",
           status: pathForm.status,
         });
 
@@ -337,9 +359,14 @@ export default function MultiportPage() {
 
       return;
     }
-    const protocolMode = supportedModes.includes("tcp_udp")
-      ? "tcp_udp"
-      : supportedModes[0];
+    const protocolMode =
+      path.protocolMode === "tcp" ||
+      path.protocolMode === "udp" ||
+      path.protocolMode === "tcp_udp"
+        ? path.protocolMode
+        : supportedModes.includes("tcp_udp")
+          ? "tcp_udp"
+          : supportedModes[0];
 
     setRouteScopePathId(path.id);
     setRouteForm({ ...emptyRouteForm, pathProfileId: path.id, protocolMode });
@@ -356,6 +383,7 @@ export default function MultiportPage() {
       ixPort: String(route.ixPublicPort),
       landingHost: route.landingHost,
       landingPort: String(route.landingPort),
+      trafficLimitGb: trafficLimitBytesToGbInput(route.trafficLimitBytes),
       protocolMode: route.protocolMode,
     });
     setRouteModalOpen(true);
@@ -363,6 +391,11 @@ export default function MultiportPage() {
 
   const submitRoute = async () => {
     const landingPort = Number(routeForm.landingPort);
+    const parsedLimit = parseTrafficLimitGbInput(routeForm.trafficLimitGb);
+    if (parsedLimit.error) {
+      toast.error(parsedLimit.error);
+      return;
+    }
 
     if (!routeForm.pathProfileId || !routeForm.name.trim()) {
       toast.error("请选择路径并填写业务名称");
@@ -398,6 +431,16 @@ export default function MultiportPage() {
 
       return;
     }
+    const selectedPathForSubmit = paths.find(
+      (p) => p.id === routeForm.pathProfileId,
+    );
+    const effectiveProtocolMode =
+      selectedPathForSubmit?.protocolMode === "tcp" ||
+      selectedPathForSubmit?.protocolMode === "udp" ||
+      selectedPathForSubmit?.protocolMode === "tcp_udp"
+        ? selectedPathForSubmit.protocolMode
+        : routeForm.protocolMode;
+
     setSaving(true);
     const payload = {
       pathProfileId: routeForm.pathProfileId,
@@ -406,7 +449,8 @@ export default function MultiportPage() {
       ixPort: routeForm.ixPort ? Number(routeForm.ixPort) : 0,
       landingHost: routeForm.landingHost.trim(),
       landingPort,
-      protocolMode: routeForm.protocolMode,
+      trafficLimitGb: parsedLimit.value,
+      protocolMode: effectiveProtocolMode,
       ...(routeScopePathId && !routeForm.id
         ? { scopePathProfileId: routeScopePathId }
         : {}),
@@ -428,7 +472,7 @@ export default function MultiportPage() {
         ? "业务已更新，旧端口已在新 Listener 确认后释放"
         : response.data?.observedState === "active"
           ? "业务已创建并生效"
-          : "业务已保存，等待 Agent 收敛",
+          : "业务已保存，等待节点同步",
     );
     setRouteModalOpen(false);
     await loadAll();
@@ -457,7 +501,7 @@ export default function MultiportPage() {
         ? "业务已暂停"
         : action === "resume"
           ? "业务已恢复"
-          : "已触发状态收敛",
+          : "配置已重新同步",
     );
     await loadAll();
   };
@@ -520,58 +564,45 @@ export default function MultiportPage() {
     await loadAll();
   };
 
-  const openDiagnosis = async (route: IXRouteApiItem) => {
+  const executeDiagnosis = async (route: IXRouteApiItem) => {
     const generation = ++diagnosisLoadGeneration.current;
-
-    setDiagnosisRoute(route);
     setDiagnosis(null);
-    const response = await getLatestIXRouteDiagnosis(route.id);
-
-    if (
-      generation === diagnosisLoadGeneration.current &&
-      response.code === 0 &&
-      response.data
-    ) {
-      setDiagnosis({
-        ...response.data.diagnosis,
-        taskType: "MANUAL_DIAGNOSTIC",
-        legs: response.data.result,
-      });
-    }
-  };
-
-  const runDiagnosis = async () => {
-    if (!diagnosisRoute) return;
-    diagnosisLoadGeneration.current += 1;
-    setBusyRouteId(diagnosisRoute.id);
-    const response = await diagnoseIXRoute(diagnosisRoute.id);
-
+    setBusyRouteId(route.id);
+    const response = await diagnoseIXRoute(route.id);
+    if (generation !== diagnosisLoadGeneration.current) return;
     setBusyRouteId(0);
     if (response.code !== 0 || !response.data) {
       toast.error(response.msg || "链路探测失败");
-
       return;
     }
     setDiagnosis(response.data);
   };
 
+  const openDiagnosis = (route: IXRouteApiItem) => {
+    setDiagnosisRoute(route);
+    void executeDiagnosis(route);
+  };
+
+  const runDiagnosis = async () => {
+    if (!diagnosisRoute) return;
+    await executeDiagnosis(diagnosisRoute);
+  };
+
   const diagnosisItems = useMemo<DiagnosisDisplayItem[]>(() => {
     if (!diagnosis) return [];
-    const sectionLabels = {
-      gz_to_ix: "入口测试",
-      ix_to_landing: "出口测试",
-      end_to_end: "端到端业务",
-    } as const;
-
-    return diagnosis.legs.map((leg, index) => ({
+    return (diagnosis.legs || []).map((leg, index) => ({
       id: `${leg.protocol}-${leg.leg}-${index}`,
-      section: sectionLabels[leg.leg],
+      section:
+        leg.section || (leg.leg === "gz_to_ix" ? "隧道链路" : "目标连接"),
       path: `${leg.from} → ${leg.to}`,
+      target: leg.target,
       protocol: leg.protocol,
-      method: leg.method,
       status: leg.status,
       latencyMs: leg.status === "PASS" ? leg.latencyMs : undefined,
-      packetLoss: leg.status === "PASS" ? leg.loss : undefined,
+      failureRate: leg.failureRate ?? leg.loss,
+      successCount: leg.successCount,
+      totalCount: leg.totalCount,
+      quality: leg.quality,
       message: leg.error,
     }));
   }, [diagnosis]);
@@ -597,7 +628,7 @@ export default function MultiportPage() {
       ) : (
         <div className="space-y-4">
           {paths.map((path) => {
-            const pathRoutes = routesByPath.get(path.id) || [];
+            const pathRoutes = routesByPath.get(path.id) || [].sort(compareByCreatedTimeAsc);
             const entryNode = nodeById.get(path.entryNodeId);
             const ixNode = nodeById.get(path.ixNodeId);
             const collapsed = isPathCollapsed(collapsedPaths, path.id);
@@ -609,6 +640,13 @@ export default function MultiportPage() {
                 count={pathRoutes.length}
                 description={`${entryNode?.name || `Node #${path.entryNodeId}`} → ${ixNode?.name || `Node #${path.ixNodeId}`}`}
                 name={path.name}
+                onSpeedtest={() =>
+                  setSpeedtestPath({
+                    src: path.entryNodeId,
+                    dst: path.ixNodeId,
+                    name: path.name,
+                  })
+                }
                 statusColor={path.status === 1 ? "success" : "default"}
                 statusText={path.status === 1 ? "已启用" : "已停用"}
                 onAddBusiness={() => openScopedNewRoute(path)}
@@ -637,81 +675,93 @@ export default function MultiportPage() {
                               <>
                                 <Button
                                   isIconOnly
-                                  isDisabled={route.observedState !== "active"}
-                                  title="编辑业务"
-                                  variant="flat"
-                                  onPress={() => openEditRoute(route)}
+                                  aria-label="诊断"
+                                  isDisabled={route.observedState !== "active" && route.desiredState !== "paused"}
+                                  isLoading={busyRouteId === route.id}
+                                  size="sm"
+                                  title="诊断"
+                                  variant="light"
+                                  onPress={() => void openDiagnosis(route)}
                                 >
-                                  <Pencil className="w-4 h-4" />
+                                  <Activity className="h-4 w-4" />
                                 </Button>
                                 <Button
                                   isIconOnly
-                                  isDisabled={route.observedState !== "active"}
-                                  isLoading={busyRouteId === route.id}
-                                  title="链路探测"
-                                  variant="flat"
-                                  onPress={() => void openDiagnosis(route)}
+                                  aria-label="编辑"
+                                  isDisabled={
+                                    route.observedState !== "active" &&
+                                    route.desiredState !== "paused"
+                                  }
+                                  size="sm"
+                                  title="编辑"
+                                  variant="light"
+                                  onPress={() => openEditRoute(route)}
                                 >
-                                  <Activity className="w-4 h-4" />
+                                  <Pencil className="h-4 w-4" />
                                 </Button>
                                 {route.desiredState === "paused" ? (
                                   <Button
                                     isIconOnly
-                                    color="success"
+                                    aria-label="启用"
                                     isLoading={busyRouteId === route.id}
-                                    title="恢复"
-                                    variant="flat"
+                                    size="sm"
+                                    title="启用"
+                                    variant="light"
                                     onPress={() =>
                                       void mutateRoute(route, "resume")
                                     }
                                   >
-                                    <CirclePlay className="w-4 h-4" />
+                                    <Play className="h-4 w-4" />
                                   </Button>
                                 ) : (
                                   <Button
                                     isIconOnly
-                                    color="warning"
+                                    aria-label="停用"
                                     isLoading={busyRouteId === route.id}
-                                    title="暂停"
-                                    variant="flat"
+                                    size="sm"
+                                    title="停用"
+                                    variant="light"
                                     onPress={() =>
                                       void mutateRoute(route, "pause")
                                     }
                                   >
-                                    <CirclePause className="w-4 h-4" />
+                                    <Square className="h-4 w-4" />
+                                  </Button>
+                                )}
+                                {needsIXRouteConfigSync(route) && (
+                                  <Button
+                                    isIconOnly
+                                    aria-label="重新同步配置"
+                                    color="warning"
+                                    isLoading={busyRouteId === route.id}
+                                    size="sm"
+                                    title="重新同步配置"
+                                    variant="light"
+                                    onPress={() => setSyncRoute(route)}
+                                  >
+                                    <RotateCw className="h-4 w-4" />
                                   </Button>
                                 )}
                                 <Button
                                   isIconOnly
-                                  isLoading={busyRouteId === route.id}
-                                  title="重新收敛"
-                                  variant="flat"
-                                  onPress={() =>
-                                    void mutateRoute(route, "reconcile")
-                                  }
-                                >
-                                  <RotateCw className="w-4 h-4" />
-                                </Button>
-                                <Button
-                                  isIconOnly
+                                  aria-label="删除"
                                   color="danger"
+                                  isLoading={busyRouteId === route.id}
+                                  size="sm"
                                   title="删除"
-                                  variant="flat"
+                                  variant="light"
                                   onPress={() => setDeleteRoute(route)}
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="h-4 w-4" />
                                 </Button>
                               </>
                             }
                             identity={
-                              <div className="min-w-0">
-                                <div className="font-medium break-words">
+                              <div className="min-w-0 text-left">
+                                <div className="break-words font-medium text-foreground">
                                   {route.name}
                                 </div>
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  <Chip size="sm" variant="flat">
-                                    {protocolLabel[route.protocolMode]}
-                                  </Chip>
+                                <div className="mt-1.5 flex flex-wrap items-center justify-start gap-1.5">
                                   <Chip
                                     color={businessStatus.color}
                                     size="sm"
@@ -725,6 +775,9 @@ export default function MultiportPage() {
                                     variant="flat"
                                   >
                                     运行状态：{runtimeStatus.text}
+                                  </Chip>
+                                  <Chip size="sm" variant="bordered">
+                                    {protocolLabel[route.protocolMode]}
                                   </Chip>
                                 </div>
                               </div>
@@ -757,10 +810,22 @@ export default function MultiportPage() {
                             }
                             traffic={
                               <div className="text-sm">
-                                <div>累计流量</div>
-                                <div className="text-default-500">
+                                <div>
+                                  累计流量：
                                   {formatTraffic(route.inFlow + route.outFlow)}
+                                  {Number(route.trafficLimitBytes || 0) > 0 && (
+                                    <span className="ml-1 text-xs text-default-500">
+                                      / {formatTrafficLimitGb(route.trafficLimitBytes)}
+                                    </span>
+                                  )}
                                 </div>
+                                {route.limitPaused === 1 && (
+                                  <div className="mt-1">
+                                    <Chip color="danger" size="sm" variant="flat">
+                                      流量已达上限
+                                    </Chip>
+                                  </div>
+                                )}
                                 <Button
                                   className="mt-1 h-7 min-w-0 px-2 text-xs"
                                   isDisabled={route.inFlow + route.outFlow <= 0}
@@ -785,6 +850,7 @@ export default function MultiportPage() {
                                 <div className="mt-2">
                                   <BusinessHealthSummary
                                     compact
+                                    enabled={route.desiredState === "active"}
                                     health={healthByID.get(route.id)}
                                   />
                                 </div>
@@ -816,25 +882,38 @@ export default function MultiportPage() {
                 setPathForm((form) => ({ ...form, name: event.target.value }))
               }
             />
-            <Select
-              label="前置入口"
-              selectedKeys={
-                pathForm.entryNodeId ? [String(pathForm.entryNodeId)] : []
+            {(() => {
+              const entryCandidates = filterEntryNodes(nodes);
+              if (entryCandidates.length === 0) {
+                return (
+                  <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                    {NO_ENTRY_NODES_HINT}
+                  </div>
+                );
               }
-              onSelectionChange={(keys) =>
-                setPathForm((form) => ({
-                  ...form,
-                  entryNodeId: Number(Array.from(keys)[0]),
-                  entryPoolId: 0,
-                }))
-              }
-            >
-              {nodes.map((node) => (
-                <SelectItem key={String(node.id)} textValue={node.name}>
-                  {node.name}
-                </SelectItem>
-              ))}
-            </Select>
+              return (
+                <Select
+                  label="前置入口"
+                  placeholder="请选择前置入口节点"
+                  selectedKeys={
+                    pathForm.entryNodeId ? [String(pathForm.entryNodeId)] : []
+                  }
+                  onSelectionChange={(keys) =>
+                    setPathForm((form) => ({
+                      ...form,
+                      entryNodeId: Number(Array.from(keys)[0]),
+                      entryPoolId: 0,
+                    }))
+                  }
+                >
+                  {entryCandidates.map((node) => (
+                    <SelectItem key={String(node.id)} textValue={node.name}>
+                      {node.name}
+                    </SelectItem>
+                  ))}
+                </Select>
+              );
+            })()}
             <Select
               label="前置入口端口策略"
               selectedKeys={
@@ -859,25 +938,40 @@ export default function MultiportPage() {
                   </SelectItem>
                 ))}
             </Select>
-            <Select
-              label="IX 节点"
-              selectedKeys={
-                pathForm.ixNodeId ? [String(pathForm.ixNodeId)] : []
+            {(() => {
+              const ixCandidates = filterIXNodes(nodes).filter(
+                (n) => n.id !== pathForm.entryNodeId,
+              );
+              if (ixCandidates.length === 0) {
+                return (
+                  <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                    {NO_IX_NODES_HINT}
+                  </div>
+                );
               }
-              onSelectionChange={(keys) =>
-                setPathForm((form) => ({
-                  ...form,
-                  ixNodeId: Number(Array.from(keys)[0]),
-                  ixPoolId: 0,
-                }))
-              }
-            >
-              {nodes.map((node) => (
-                <SelectItem key={String(node.id)} textValue={node.name}>
-                  {node.name}
-                </SelectItem>
-              ))}
-            </Select>
+              return (
+                <Select
+                  label="IX 节点"
+                  placeholder="请选择 IX 中转节点"
+                  selectedKeys={
+                    pathForm.ixNodeId ? [String(pathForm.ixNodeId)] : []
+                  }
+                  onSelectionChange={(keys) =>
+                    setPathForm((form) => ({
+                      ...form,
+                      ixNodeId: Number(Array.from(keys)[0]),
+                      ixPoolId: 0,
+                    }))
+                  }
+                >
+                  {ixCandidates.map((node) => (
+                    <SelectItem key={String(node.id)} textValue={node.name}>
+                      {node.name}
+                    </SelectItem>
+                  ))}
+                </Select>
+              );
+            })()}
             <Select
               label="IX 端口资源"
               selectedKeys={
@@ -898,6 +992,49 @@ export default function MultiportPage() {
                   </SelectItem>
                 ))}
             </Select>
+            {(() => {
+              const pathHasRoutes =
+                pathForm.id > 0 &&
+                routes.some(
+                  (r) =>
+                    r.pathProfileId === pathForm.id &&
+                    r.desiredState !== "deleted",
+                );
+              if (pathHasRoutes) {
+                return (
+                  <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                    <div className="font-medium">
+                      分组协议：
+                      {pathForm.protocolMode
+                        ? protocolLabel[pathForm.protocolMode]
+                        : "历史混合"}
+                      （已锁定）
+                    </div>
+                    <div className="mt-0.5">
+                      当前分组下已有业务，不能直接修改协议。如需使用其他协议，请创建新的分组。
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <Select
+                  label="分组业务协议"
+                  selectedKeys={[pathForm.protocolMode || "tcp_udp"]}
+                  onSelectionChange={(keys) =>
+                    setPathForm((form) => ({
+                      ...form,
+                      protocolMode: String(
+                        Array.from(keys)[0] || "tcp_udp",
+                      ) as "tcp" | "udp" | "tcp_udp",
+                    }))
+                  }
+                >
+                  <SelectItem key="tcp">TCP</SelectItem>
+                  <SelectItem key="tcp_udp">TCP+UDP</SelectItem>
+                  <SelectItem key="udp">UDP</SelectItem>
+                </Select>
+              );
+            })()}
             {pathForm.id > 0 && (
               <Select
                 label="路径状态"
@@ -931,7 +1068,9 @@ export default function MultiportPage() {
 
       <Modal
         isOpen={routeModalOpen}
+        placement="center"
         scrollBehavior="inside"
+        size="lg"
         onOpenChange={(open) => {
           setRouteModalOpen(open);
           if (!open) setRouteScopePathId(null);
@@ -942,17 +1081,22 @@ export default function MultiportPage() {
             {routeForm.id ? "编辑多端口业务" : "新增多端口业务"}
           </ModalHeader>
           <ModalBody className="space-y-4">
-            {routeScopePathId && !routeForm.id ? (
-              <div
-                className="rounded-md border border-divider px-3 py-2"
-                data-testid="scoped-path-profile"
-              >
-                <div className="text-xs text-default-500">当前路径</div>
-                <div className="mt-1 text-sm font-medium">
-                  {scopedRoutePath?.name || `PathProfile #${routeScopePathId}`}
+            {routeScopePathId || routeForm.id > 0 ? (() => {
+              const boundPath = paths.find(
+                (p) => p.id === (routeScopePathId || routeForm.pathProfileId),
+              );
+              return (
+                <div
+                  className="rounded-lg border border-divider bg-default-50/70 px-3 py-2"
+                  data-testid="scoped-path-profile"
+                >
+                  <div className="text-xs text-default-500">当前路径</div>
+                  <div className="mt-0.5 text-sm font-medium text-foreground">
+                    {boundPath?.name || `路径 #${routeScopePathId || routeForm.pathProfileId}`}
+                  </div>
                 </div>
-              </div>
-            ) : (
+              );
+            })() : (
               <Select
                 isDisabled={routeForm.id > 0}
                 label="前置入口 → IX 路径"
@@ -961,12 +1105,20 @@ export default function MultiportPage() {
                     ? [String(routeForm.pathProfileId)]
                     : []
                 }
-                onSelectionChange={(keys) =>
+                onSelectionChange={(keys) => {
+                  const nextPathId = Number(Array.from(keys)[0]);
+                  const nextPath = paths.find((p) => p.id === nextPathId);
                   setRouteForm((form) => ({
                     ...form,
-                    pathProfileId: Number(Array.from(keys)[0]),
-                  }))
-                }
+                    pathProfileId: nextPathId,
+                    protocolMode:
+                      nextPath?.protocolMode === "tcp" ||
+                      nextPath?.protocolMode === "udp" ||
+                      nextPath?.protocolMode === "tcp_udp"
+                        ? nextPath.protocolMode
+                        : form.protocolMode,
+                  }));
+                }}
               >
                 {availableRoutePaths.map((path) => (
                   <SelectItem key={String(path.id)} textValue={path.name}>
@@ -1039,6 +1191,31 @@ export default function MultiportPage() {
                 }
               />
             </div>
+            <Input
+              description="留空或 0 表示不限制；支持小数（如 0.5），按累计上行+下行触发单业务自动暂停"
+              label="流量限制（GB）"
+              placeholder="不限制"
+              type="number"
+              value={routeForm.trafficLimitGb}
+              onChange={(event) =>
+                setRouteForm((form) => ({
+                  ...form,
+                  trafficLimitGb: event.target.value,
+                }))
+              }
+            />
+            {(() => {
+              const selectedPath = paths.find((p) => p.id === routeForm.pathProfileId);
+              const lockedMode = selectedPath?.protocolMode;
+              if (lockedMode) {
+                return (
+                  <div className="rounded-lg border border-default-200 bg-default-50 px-3 py-2 text-xs text-default-600">
+                    <span className="font-medium text-default-700">业务协议：</span>
+                    <span>{protocolLabel[lockedMode]}（沿用所属分组协议，不可在业务内单独更改）</span>
+                  </div>
+                );
+              }
+              return (
             <Select
               label="协议"
               selectedKeys={[routeForm.protocolMode]}
@@ -1074,6 +1251,8 @@ export default function MultiportPage() {
                   <SelectItem key={mode}>{protocolLabel[mode]}</SelectItem>
                 ))}
             </Select>
+              );
+            })()}
           </ModalBody>
           <ModalFooter>
             <Button variant="flat" onPress={() => setRouteModalOpen(false)}>
@@ -1103,14 +1282,22 @@ export default function MultiportPage() {
         }}
       >
         <ModalContent>
-          <ModalHeader>链路探测 · {diagnosisRoute?.name}</ModalHeader>
+          <ModalHeader>链路探测结果</ModalHeader>
           <ModalBody className="space-y-4">
             <DiagnosisResultView
               businessType="多端口转发"
+              estimatedLatencyMs={diagnosis?.estimatedLatencyMs}
+              faultLocation={diagnosis?.faultLocation}
+              faultReason={diagnosis?.faultReason}
               items={diagnosisItems}
+              loading={Boolean(
+                diagnosisRoute && busyRouteId === diagnosisRoute.id,
+              )}
               measuredAt={diagnosis?.completedTime}
+              notApplicableMessage={diagnosis?.message}
               overallStatus={diagnosis?.overallStatus}
               ruleName={diagnosisRoute?.name || "-"}
+              tcpNotApplicable={Boolean(diagnosis?.tcpNotApplicable)}
             />
           </ModalBody>
           <ModalFooter>
@@ -1122,10 +1309,9 @@ export default function MultiportPage() {
               isLoading={Boolean(
                 diagnosisRoute && busyRouteId === diagnosisRoute.id,
               )}
-              startContent={<Activity className="w-4 h-4" />}
               onPress={() => void runDiagnosis()}
             >
-              开始探测
+              重新诊断
             </Button>
           </ModalFooter>
         </ModalContent>
@@ -1158,6 +1344,48 @@ export default function MultiportPage() {
               onPress={() => void confirmResetRouteFlow()}
             >
               确认重置
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(syncRoute)}
+        placement="center"
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open && busyRouteId !== syncRoute?.id) setSyncRoute(null);
+        }}
+      >
+        <ModalContent>
+          <ModalHeader>重新同步配置</ModalHeader>
+          <ModalBody>
+            <p className="text-sm text-default-700">
+              确认向入口节点与 IX 节点重新同步“{syncRoute?.name}”的运行配置？
+            </p>
+            <p className="text-xs text-default-500">
+              该操作仅作用于当前一条业务，不会修改入口端口、IX 端口或租约，也不会影响同组及其他正常运行的业务；可用于恢复配置同步异常或等待下发状态。
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={busyRouteId === syncRoute?.id}
+              variant="light"
+              onPress={() => setSyncRoute(null)}
+            >
+              取消
+            </Button>
+            <Button
+              color="warning"
+              isLoading={Boolean(syncRoute && busyRouteId === syncRoute.id)}
+              onPress={async () => {
+                if (!syncRoute) return;
+                const target = syncRoute;
+                await mutateRoute(target, "reconcile");
+                setSyncRoute(null);
+              }}
+            >
+              确认重新同步
             </Button>
           </ModalFooter>
         </ModalContent>
@@ -1211,6 +1439,13 @@ export default function MultiportPage() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+          <SpeedtestModal
+        initialSourceNodeId={speedtestPath?.src}
+        initialTargetNodeId={speedtestPath?.dst}
+        isOpen={speedtestPath !== null}
+        title={speedtestPath ? `多端口路径测速：${speedtestPath.name}` : "链路测速"}
+        onClose={() => setSpeedtestPath(null)}
+      />
     </AnimatedPage>
   );
 }

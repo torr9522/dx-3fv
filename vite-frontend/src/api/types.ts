@@ -1,6 +1,9 @@
+export type NodeRole = "" | "entry" | "ix";
+
 export interface NodeApiItem {
   id: number;
   name: string;
+  role?: NodeRole;
   status: number;
   serverIp?: string;
   serverIpV4?: string;
@@ -25,6 +28,29 @@ export type NodeLivenessState =
   | "pending_registration"
   | "error";
 
+export interface NodeEventLogApiItem {
+  id: number;
+  nodeId: number;
+  eventType: string;
+  level: "info" | "warn" | "error" | string;
+  title: string;
+  message: string;
+  technicalDetail?: string;
+  recovered: number;
+  occurrences: number;
+  firstTime: number;
+  lastTime: number;
+}
+
+export interface NodeEventLogListData {
+  nodeId: number;
+  nodeName: string;
+  items: NodeEventLogApiItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface NodeLivenessApiItem {
   nodeId: number;
   state: NodeLivenessState;
@@ -34,6 +60,9 @@ export interface NodeLivenessApiItem {
   lastOffline: number;
   lastErrorTime: number;
   lastError: string;
+  activeError?: string;
+  activeErrorTime?: number;
+  hasRecoveredHistory?: boolean;
   connectedSince: number;
   runtimeState: string;
 }
@@ -51,6 +80,8 @@ export interface UserApiItem {
   maxConn?: number;
   inFlow?: number;
   outFlow?: number;
+  trafficLimitBytes?: number;
+  limitPaused?: number;
   dailyQuotaGB?: number;
   monthlyQuotaGB?: number;
   dailyUsedBytes?: number;
@@ -115,6 +146,8 @@ export interface ForwardApiItem {
   proxyProtocolSend?: number;
   inx?: number;
   [key: string]: unknown;
+  trafficLimitBytes?: number;
+  limitPaused?: number;
 }
 
 export type ForwardPageGroupKind = "single" | "tunnel";
@@ -128,6 +161,7 @@ export interface ForwardPageGroupApiItem {
   ixNodeId: number;
   ixNodeName: string;
   tunnelId: number;
+  protocol?: string;
   status: number;
   businessCount: number;
   createdTime: number;
@@ -160,6 +194,8 @@ export interface UserTunnelPermissionApiItem {
   speedLimitName?: string;
   inFlow: number;
   outFlow: number;
+  trafficLimitBytes?: number;
+  limitPaused?: number;
   tunnelFlow?: number;
   [key: string]: unknown;
 }
@@ -276,6 +312,7 @@ export interface UserPackageInfoApiData {
   forwards: ForwardApiItem[];
   statisticsFlows: StatisticsFlowApiItem[];
   trafficSummary: TrafficSummaryApiData;
+  ruleSummary?: RuleUsageSummaryApiData;
   [key: string]: unknown;
 }
 
@@ -284,6 +321,13 @@ export interface TrafficSummaryApiData {
   tunnelFlow: number;
   multiportFlow: number;
   totalFlow: number;
+}
+
+export interface RuleUsageSummaryApiData {
+  singlePortCount: number;
+  tunnelForwardCount: number;
+  multiportCount: number;
+  totalCount: number;
 }
 
 export interface BatchOperationResult {
@@ -312,6 +356,8 @@ export interface TunnelDeletePreviewForwardApiItem {
 export interface TunnelDeletePreviewApiData {
   tunnelId: number;
   tunnelName: string;
+  groupCount?: number;
+  groupNames?: string[];
   forwardCount: number;
   sampleForwards: TunnelDeletePreviewForwardApiItem[];
   [key: string]: unknown;

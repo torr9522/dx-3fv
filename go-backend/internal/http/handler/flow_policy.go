@@ -259,6 +259,34 @@ func (h *Handler) enforceFlowPolicies(userID int64, userTunnelID int64) {
 	}
 }
 
+func (h *Handler) ensureUserDirectForwardAllowed(userID int64, now int64) error {
+	if h == nil || h.repo == nil {
+		return errors.New("invalid flow policy context")
+	}
+	if userID <= 0 {
+		return nil
+	}
+	user, err := h.repo.GetUserByID(userID)
+	if err != nil {
+		return err
+	}
+	if user == nil {
+		return errors.New("用户不存在")
+	}
+	if user.Status != 1 {
+		return errors.New("账号已禁用")
+	}
+	if user.ExpTime > 0 && user.ExpTime <= now {
+		return errors.New("账号已过期")
+	}
+	flowLimit := flowLimitBytes(user.Flow, user.FlowMiB)
+	current := user.InFlow + user.OutFlow
+	if flowLimit > 0 && flowLimit < current {
+		return errors.New("流量已超额，禁止开启转发")
+	}
+	return h.ensureUserForwardAllowedByQuota(userID, now)
+}
+
 func (h *Handler) ensureUserTunnelForwardAllowed(userID int64, tunnelID int64, now int64) error {
 	if h == nil || h.repo == nil {
 		return errors.New("invalid flow policy context")

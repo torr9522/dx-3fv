@@ -155,6 +155,7 @@ func (h *Handler) applyDurableFlowUploadBatch(nodeID int64, reportID string, rep
 }
 
 func (h *Handler) applyFlowUploadPostCommit(nodeID int64, batch flowUploadBatch, quotaViews map[int64]*model.UserQuotaView, persistPeerShareUsage bool) {
+	h.enforceBusinessTrafficLimits(batch)
 	for userID, quota := range quotaViews {
 		h.enforceUserQuotaIfNeeded(userID, quota)
 	}

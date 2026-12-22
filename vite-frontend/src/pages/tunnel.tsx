@@ -5,6 +5,7 @@ import type {
 } from "@/api/types";
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useNavigate } from "react-router";
 import toast from "react-hot-toast";
 import {
   DndContext,
@@ -18,19 +19,19 @@ import {
 import {
   SortableContext,
   arrayMove,
-  rectSortingStrategy,
   sortableKeyboardCoordinates,
   useSortable,
+  verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { LayoutGrid, List } from "lucide-react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 
 import { SearchBar } from "@/components/search-bar";
 import { AnimatedPage } from "@/components/animated-page";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
-import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
+import { Card, CardBody } from "@/shadcn-bridge/heroui/card";
 import { Button } from "@/shadcn-bridge/heroui/button";
-import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
+import { Input } from "@/shadcn-bridge/heroui/input";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import {
   Modal,
@@ -41,20 +42,10 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
-import { Divider } from "@/shadcn-bridge/heroui/divider";
 import { Alert } from "@/shadcn-bridge/heroui/alert";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Progress } from "@/shadcn-bridge/heroui/progress";
 import { Radio, RadioGroup } from "@/shadcn-bridge/heroui/radio";
-import { Accordion, AccordionItem } from "@/shadcn-bridge/heroui/accordion";
-import {
-  Table,
-  TableHeader,
-  TableColumn,
-  TableBody,
-  TableRow,
-  TableCell,
-} from "@/shadcn-bridge/heroui/table";
 import {
   createTunnel,
   batchDeleteTunnelsWithForwards,
@@ -79,16 +70,17 @@ import {
   TunnelRedeploySummary,
 } from "@/pages/tunnel/redeploy-progress";
 import { diagnoseTunnelStream } from "@/api/diagnosis-stream";
+import { LinkLatencyModal, type LinkLatencyItem } from "@/components/speedtest/LinkLatencyModal";
+import { SpeedtestModal } from "@/components/speedtest/SpeedtestCenter";
 import {
   createTunnelFormDefaults,
   FIXED_TUNNEL_STRATEGY,
-  getTunnelFlowDisplay,
-  getTunnelTypeDisplay,
   isLegacyMultiNodeTunnelPath,
   validateTunnelForm,
 } from "@/pages/tunnel/form";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
-import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
+import { saveOrder } from "@/utils/order-storage";
+import { filterEntryNodes, filterIXNodes } from "@/utils/node-role";
 import {
   buildBatchFailureMessage,
   extractBatchFailures,
@@ -97,6 +89,7 @@ import {
 
 interface ChainTunnel {
   nodeId: number;
+  port?: number; // IX 节点固定中转端口
   protocol?: string; // 'tls' | 'wss' | 'tcp' | 'mtls' | 'mwss' | 'mtcp' | 'kcp' - 转发链协议
   strategy?: string; // 'fifo' | 'round' | 'rand' | 'best' - 仅转发链/多出口需要
   chainType?: number; // 1: 入口, 2: 转发链, 3: 出口
@@ -141,12 +134,23 @@ interface Tunnel {
   probeTargetHost?: string;
   probeTargetPort?: number;
   bestExitState?: BestExitState;
+  entryNodeName?: string;
+  entryNodeStatus?: number;
+  entryNodeIp?: string;
+  ixNodeName?: string;
+  ixNodeStatus?: number;
+  ixConnectIp?: string;
+  ixPort?: number;
+  transportProtocol?: string;
+  forwardCount?: number;
+  groupCount?: number;
+  groupNames?: string[];
   status: number;
   createdTime: string;
 }
 
-const DEFAULT_PROBE_TARGET_HOST = "www.bing.com";
-const DEFAULT_PROBE_TARGET_PORT = 443;
+const DEFAULT_PROBE_TARGET_HOST = "";
+const DEFAULT_PROBE_TARGET_PORT = 0;
 
 const getTunnelDiagnosisTarget = (tunnel: Tunnel) => ({
   targetIp: tunnel.probeTargetHost || DEFAULT_PROBE_TARGET_HOST,
@@ -156,12 +160,16 @@ const getTunnelDiagnosisTarget = (tunnel: Tunnel) => ({
 interface Node {
   id: number;
   name: string;
+  role?: string;
+  port?: string;
   status: number; // 1: 在线, 0: 离线
   forwardMode?: "agent" | "nftables";
+  forbidBusinessTls?: boolean;
   serverIp?: string;
   serverIpV4?: string;
   serverIpV6?: string;
   extraIPs?: string;
+  liveness?: { lastHeartbeat?: number; runtimeState?: string };
 }
 
 interface TunnelForm {
@@ -307,7 +315,7 @@ const bestExitDetailTitle = (state?: BestExitState) => {
     .join("\n");
 };
 
-const renderBestExitState = (state?: BestExitState) => {
+const _renderBestExitStateLegacy = (state?: BestExitState) => {
   if (!state?.enabled) return null;
 
   const isWaiting = state.status === "waiting";
@@ -329,6 +337,8 @@ const renderBestExitState = (state?: BestExitState) => {
     </span>
   );
 };
+
+void _renderBestExitStateLegacy;
 
 const mapTunnelApiItems = (items: any[]): Tunnel[] => {
   return (items || []).map((tunnel) => {
@@ -352,6 +362,7 @@ const mapTunnelApiItems = (items: any[]): Tunnel[] => {
 };
 
 export default function TunnelPage() {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
   const [tunnelOrder, setTunnelOrder] = useState<number[]>([]);
@@ -361,17 +372,52 @@ export default function TunnelPage() {
     "",
   );
   const [isSearchVisible, setIsSearchVisible] = useState(false);
-  const [viewMode, setViewMode] = useLocalStorageState<"list" | "grid">(
-    "tunnel-view-mode",
-    "grid",
-  );
+  // DX3FV-0189: 个人模式隧道管理统一采用清晰单行列表视图（避免多列窄卡片截断 IP:Port）
+  const [viewMode] = useState<"vertical">("vertical");
 
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
+  const [speedtestPair, setSpeedtestPair] = useState<{ src?: number; dst?: number; name: string } | null>(null);
+  const [latencyModalOpen, setLatencyModalOpen] = useState(false);
+  const [latencyLoading, setLatencyLoading] = useState(false);
+  const [latencyResults, setLatencyResults] = useState<LinkLatencyItem[]>([]);
+  const [latencyNote, setLatencyNote] = useState("");
+  const [latencyError, setLatencyError] = useState("");
+  const [latencyTunnel, setLatencyTunnel] = useState<Tunnel | null>(null);
+
+  const handleOpenLatencyTest = async (tunnel: Tunnel) => {
+    setLatencyTunnel(tunnel);
+    setLatencyModalOpen(true);
+    setLatencyLoading(true);
+    setLatencyResults([]);
+    setLatencyError("");
+    setLatencyNote("当前结果为TCP连接耗时，不包含代理协议认证及海外落地响应时间。");
+    try {
+      const res = await diagnoseTunnel(tunnel.id);
+      if (res.code === 0 && res.data) {
+        const list = Array.isArray(res.data.results) ? res.data.results : [];
+        setLatencyResults(list);
+        if (typeof (res.data as any).latencyNote === "string" && (res.data as any).latencyNote) {
+          setLatencyNote((res.data as any).latencyNote);
+        }
+      } else {
+        setLatencyError(res.msg || "延迟测试失败");
+      }
+    } catch {
+      setLatencyError("请求延迟测试失败，请稍后重试");
+    } finally {
+      setLatencyLoading(false);
+    }
+  };
   const [isEdit, setIsEdit] = useState(false);
-  const tunnelTransportFallback = isEdit ? "tls" : "tcp";
+  const [editingTunnelDeps, setEditingTunnelDeps] = useState<{
+    groupCount: number;
+    forwardCount: number;
+  }>({ groupCount: 0, forwardCount: 0 });
+  const [ixPortInput, setIxPortInput] = useState<string>("");
+  const tunnelTransportFallback = "tcp";
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
@@ -397,6 +443,33 @@ export default function TunnelPage() {
     timedOut: false,
   });
   const diagnosisAbortRef = useRef<AbortController | null>(null);
+
+  const entryRoleNodes = useMemo(() => filterEntryNodes(nodes), [nodes]);
+  const ixRoleNodes = useMemo(() => filterIXNodes(nodes), [nodes]);
+
+  const getNodeIPv4Options = (nodeId: number): string[] => {
+    const node = nodes.find((item) => item.id === nodeId);
+    if (!node) return [];
+    const values: string[] = [];
+    const pushIPv4 = (value?: string) => {
+      const trimmed = (value || "").trim();
+      if (trimmed && !trimmed.includes(":")) {
+        values.push(trimmed);
+      }
+    };
+    pushIPv4(node.serverIpV4);
+    pushIPv4(node.serverIp);
+    (node.extraIPs || "")
+      .split(",")
+      .map((v) => v.trim())
+      .forEach((v) => pushIPv4(v));
+    return Array.from(new Set(values));
+  };
+
+  const getDefaultIXConnectIP = (nodeId: number): string => {
+    const ipv4s = getNodeIPv4Options(nodeId);
+    return ipv4s[0] || "";
+  };
 
   const getNodeIpOptions = (nodeId: number): string[] => {
     const node = nodes.find((item) => item.id === nodeId);
@@ -480,27 +553,12 @@ export default function TunnelPage() {
 
   const applyTunnelList = useCallback((items: Tunnel[]) => {
     setTunnels(items);
+    const dbOrder = [...items]
+      .sort((a, b) => (a.inx ?? 0) - (b.inx ?? 0) || a.id - b.id)
+      .map((tunnel) => tunnel.id);
 
-    const hasDbOrdering = items.some(
-      (tunnel) => tunnel.inx !== undefined && tunnel.inx !== 0,
-    );
-
-    if (hasDbOrdering) {
-      const dbOrder = [...items]
-        .sort((a, b) => (a.inx ?? 0) - (b.inx ?? 0))
-        .map((tunnel) => tunnel.id);
-
-      setTunnelOrder(dbOrder);
-
-      return;
-    }
-
-    setTunnelOrder(
-      loadStoredOrder(
-        TUNNEL_ORDER_KEY,
-        items.map((tunnel) => tunnel.id),
-      ),
-    );
+    setTunnelOrder(dbOrder);
+    saveOrder(TUNNEL_ORDER_KEY, dbOrder);
   }, []);
 
   const refreshTunnelList = useCallback(
@@ -591,6 +649,44 @@ export default function TunnelPage() {
   );
 
   // 表单验证
+  const TLS_TRANSPORT_PROTOCOLS = ["tls", "wss", "mtls", "mwss"];
+
+  const getSelectedTLSRestrictedNodeNames = (): string[] => {
+    const ids = new Set<number>();
+
+    (form.inNodeId || []).forEach((n) => {
+      if (n.nodeId > 0) ids.add(n.nodeId);
+    });
+    (form.chainNodes || []).forEach((group) => {
+      group.forEach((n) => {
+        if (n.nodeId > 0) ids.add(n.nodeId);
+      });
+    });
+    (form.outNodeId || []).forEach((n) => {
+      if (n.nodeId > 0) ids.add(n.nodeId);
+    });
+
+    return nodes
+      .filter((n) => ids.has(n.id) && n.forbidBusinessTls)
+      .map((n) => n.name);
+  };
+
+  const hasSelectedTLSTransport = (): boolean => {
+    const isTls = (p?: string) =>
+      TLS_TRANSPORT_PROTOCOLS.includes((p || "").trim().toLowerCase());
+
+    return (
+      (form.inNodeId || []).some((n) => isTls(n.protocol)) ||
+      (form.chainNodes || []).some((group) =>
+        group.some((n) => isTls(n.protocol)),
+      ) ||
+      (form.outNodeId || []).some((n) => isTls(n.protocol))
+    );
+  };
+
+  const tlsRestrictedNodeNames = getSelectedTLSRestrictedNodeNames();
+  const tlsTransportSelected = hasSelectedTLSTransport();
+
   const validateForm = (): boolean => {
     const newErrors = validateTunnelForm(
       {
@@ -601,6 +697,21 @@ export default function TunnelPage() {
       isEdit,
     );
 
+    if (
+      form.type === 2 &&
+      tlsRestrictedNodeNames.length > 0 &&
+      tlsTransportSelected
+    ) {
+      newErrors.protocol = `节点 ${tlsRestrictedNodeNames.join("、")} 已禁止使用 TLS 类业务转发协议，请改用 TCP 等非 TLS 协议`;
+    }
+
+    if (form.type === 2 && ixPortInput.trim() !== "") {
+      const parsedPort = Number(ixPortInput.trim());
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        newErrors.ixPort = "IX 固定端口必须是 1-65535 之间的整数";
+      }
+    }
+
     setErrors(newErrors);
 
     return Object.keys(newErrors).length === 0;
@@ -609,6 +720,8 @@ export default function TunnelPage() {
   // 新增隧道
   const handleAdd = () => {
     setIsEdit(false);
+    setEditingTunnelDeps({ groupCount: 0, forwardCount: 0 });
+    setIxPortInput("");
     setForm(createTypedTunnelFormDefaults());
     setErrors({});
     setModalOpen(true);
@@ -617,6 +730,12 @@ export default function TunnelPage() {
   // 编辑隧道 - 只能修改部分字段
   const handleEdit = (tunnel: Tunnel) => {
     setIsEdit(true);
+    setEditingTunnelDeps({
+      groupCount: tunnel.groupCount ?? 0,
+      forwardCount: tunnel.forwardCount ?? 0,
+    });
+    const existingIxPort = tunnel.ixPort || tunnel.outNodeId?.[0]?.port || 0;
+    setIxPortInput(existingIxPort > 0 ? String(existingIxPort) : "");
 
     // 直接使用列表数据，getAllTunnels 已经包含完整的节点信息
     setForm({
@@ -889,10 +1008,23 @@ export default function TunnelPage() {
         .map((group) => group.filter((node) => node.nodeId !== -1))
         .filter((group) => group.length > 0); // 移除空组
 
-      // 过滤掉出口节点中的占位节点
-      const cleanedOutNodeId = (form.outNodeId || []).filter(
-        (node) => node.nodeId !== -1,
-      );
+      // 过滤掉出口节点中的占位节点，并同步 IX 固定端口与默认连接 IPv4
+      const manualIxPort =
+        ixPortInput.trim() !== "" ? Number(ixPortInput.trim()) : 0;
+      const cleanedOutNodeId = (form.outNodeId || [])
+        .filter((node) => node.nodeId !== -1)
+        .map((node, idx) => {
+          const defaultIp = getDefaultIXConnectIP(node.nodeId);
+          const rawConnectIp = (node.connectIp || "").trim();
+          const finalConnectIp =
+            rawConnectIp && rawConnectIp !== defaultIp ? rawConnectIp : "";
+          return {
+            ...node,
+            protocol: node.protocol || "tcp",
+            connectIp: finalConnectIp,
+            ...(idx === 0 && manualIxPort > 0 ? { port: manualIxPort } : {}),
+          };
+        });
 
       // 将换行符分隔的IP转换为逗号分隔
       const inIpString = form.inIp
@@ -1142,30 +1274,9 @@ export default function TunnelPage() {
     }
   };
 
-  // 处理拖拽结束
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-
-    if (!active || !over || active.id === over.id) return;
-    if (!tunnelOrder || tunnelOrder.length === 0) return;
-
-    const activeId = Number(active.id);
-    const overId = Number(over.id);
-
-    if (isNaN(activeId) || isNaN(overId)) return;
-
-    const oldIndex = tunnelOrder.indexOf(activeId);
-    const newIndex = tunnelOrder.indexOf(overId);
-
-    if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return;
-
-    const newOrder = arrayMove(tunnelOrder, oldIndex, newIndex);
-
+  const persistTunnelOrder = async (newOrder: number[], prevOrder: number[]) => {
     setTunnelOrder(newOrder);
-
     saveOrder(TUNNEL_ORDER_KEY, newOrder);
-
-    // 持久化到数据库
     try {
       const tunnelsToUpdate = newOrder.map((id, index) => ({ id, inx: index }));
       const response = await updateTunnelOrder({ tunnels: tunnelsToUpdate });
@@ -1179,11 +1290,48 @@ export default function TunnelPage() {
           }),
         );
       } else {
+        setTunnelOrder(prevOrder);
+        saveOrder(TUNNEL_ORDER_KEY, prevOrder);
         toast.error("保存排序失败：" + (response.msg || "未知错误"));
       }
     } catch {
+      setTunnelOrder(prevOrder);
+      saveOrder(TUNNEL_ORDER_KEY, prevOrder);
       toast.error("保存排序失败，请重试");
     }
+  };
+
+  const moveTunnelOrder = async (tunnelId: number, delta: -1 | 1) => {
+    const baseOrder =
+      tunnelOrder.length > 0 ? tunnelOrder : sortedTunnels.map((t) => t.id);
+    const oldIndex = baseOrder.indexOf(tunnelId);
+    const newIndex = oldIndex + delta;
+    if (oldIndex < 0 || newIndex < 0 || newIndex >= baseOrder.length) return;
+    const newOrder = arrayMove(baseOrder, oldIndex, newIndex);
+    await persistTunnelOrder(newOrder, baseOrder);
+  };
+
+  // 处理拖拽结束
+  const handleDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event;
+
+    if (!active || !over || active.id === over.id) return;
+    const baseOrder =
+      tunnelOrder.length > 0 ? tunnelOrder : sortedTunnels.map((t) => t.id);
+    if (baseOrder.length === 0) return;
+
+    const activeId = Number(active.id);
+    const overId = Number(over.id);
+
+    if (isNaN(activeId) || isNaN(overId)) return;
+
+    const oldIndex = baseOrder.indexOf(activeId);
+    const newIndex = baseOrder.indexOf(overId);
+
+    if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return;
+
+    const newOrder = arrayMove(baseOrder, oldIndex, newIndex);
+    await persistTunnelOrder(newOrder, baseOrder);
   };
 
   const toggleSelectMode = () => {
@@ -1416,38 +1564,22 @@ export default function TunnelPage() {
       );
     }
 
-    const sortedByDb = [...filteredTunnels].sort((a, b) => {
+    const orderIndex = new Map<number, number>();
+    tunnelOrder.forEach((id, idx) => orderIndex.set(id, idx));
+
+    return [...filteredTunnels].sort((a, b) => {
+      const aPos = orderIndex.get(a.id);
+      const bPos = orderIndex.get(b.id);
+      if (aPos !== undefined && bPos !== undefined && aPos !== bPos) {
+        return aPos - bPos;
+      }
       const aInx = a.inx ?? 0;
       const bInx = b.inx ?? 0;
-
-      return aInx - bInx;
+      if (aInx !== bInx) {
+        return aInx - bInx;
+      }
+      return a.id - b.id;
     });
-
-    // 如果数据库中没有排序信息，则使用本地存储的顺序
-    if (
-      tunnelOrder &&
-      tunnelOrder.length > 0 &&
-      sortedByDb.every((t) => t.inx === undefined || t.inx === 0)
-    ) {
-      const tunnelMap = new Map(filteredTunnels.map((t) => [t.id, t] as const));
-      const localSorted: Tunnel[] = [];
-
-      tunnelOrder.forEach((id) => {
-        const tunnel = tunnelMap.get(id);
-
-        if (tunnel) localSorted.push(tunnel);
-      });
-
-      filteredTunnels.forEach((tunnel) => {
-        if (!tunnelOrder.includes(tunnel.id)) {
-          localSorted.push(tunnel);
-        }
-      });
-
-      return localSorted;
-    }
-
-    return sortedByDb;
   }, [tunnels, tunnelOrder, searchKeyword]);
 
   const sortableTunnelIds = useMemo(
@@ -1509,15 +1641,18 @@ export default function TunnelPage() {
     tunnelDeletePreview?.forwardCount,
   ]);
 
+  const deletePreviewGroupCount = tunnelDeletePreview?.groupCount ?? 0;
+  const deletePreviewGroupNames = tunnelDeletePreview?.groupNames ?? [];
   const deletePreviewForwardCount = tunnelDeletePreview?.forwardCount ?? 0;
+  const deleteBlockedByDeps =
+    deletePreviewGroupCount > 0 || deletePreviewForwardCount > 0;
   const deleteHasForwardDependencies = deletePreviewForwardCount > 0;
   const deleteReplaceUnavailable =
     deleteHasForwardDependencies && deleteReplacementTunnels.length === 0;
-  const deleteConfirmLabel = deleteHasForwardDependencies
-    ? deleteAction === "replace"
-      ? "迁移规则后删除该隧道"
-      : "删除规则并删除该隧道"
-    : "删除该隧道";
+  const deleteConfirmLabel = deleteBlockedByDeps
+    ? "请先解除关联后再删除"
+    : "确认删除该隧道";
+  void [deleteReplaceUnavailable, deleteAction, deleteTargetTunnelId];
 
   const selectedTunnelIdList = useMemo(
     () => Array.from(selectedIds),
@@ -1643,6 +1778,9 @@ export default function TunnelPage() {
     );
   };
 
+  // Keep legacy multi-hop helpers referenced for backward compatibility
+  void [getChainGroups, getCommonIpOptions, getSelectedChainNodeIds, handleTypeChange, removeChainNode, syncChainGroupNodes, toSelectedNodeIds, updateChainConnectIp, updateChainProtocol];
+
   if (loading) {
     return <PageLoadingState message="正在加载..." />;
   }
@@ -1731,20 +1869,7 @@ export default function TunnelPage() {
                 >
                   批量
                 </Button>
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="flat"
-                  onPress={() =>
-                    setViewMode(viewMode === "list" ? "grid" : "list")
-                  }
-                >
-                  {viewMode === "list" ? (
-                    <LayoutGrid className="w-4 h-4" />
-                  ) : (
-                    <List className="w-4 h-4" />
-                  )}
-                </Button>
+
                 <Button
                   color="primary"
                   size="sm"
@@ -1782,464 +1907,292 @@ export default function TunnelPage() {
       />
 
       {/* 隧道卡片网格 */}
-      {tunnels.length > 0 ? (
-        viewMode === "list" ? (
-          <Card className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
-            <Table
-              aria-label="隧道列表"
-              className="overflow-x-auto min-w-full"
-              classNames={{
-                wrapper:
-                  "bg-transparent p-0 shadow-none border-none overflow-auto rounded-[24px]",
-                th: "bg-transparent text-default-600 font-semibold text-sm border-b border-white/20 dark:border-white/10 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
-                td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
-                tr: "hover:bg-white/10 dark:hover:bg-white/5 transition-colors",
-              }}
+      {sortedTunnels.length > 0 ? (
+        <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
+          <SortableContext
+            items={sortableTunnelIds}
+            strategy={verticalListSortingStrategy}
+          >
+            <div
+              className="flex flex-col gap-3"
+              data-testid="tunnel-vertical-list"
+              data-view-mode={viewMode}
             >
-              <TableHeader>
-                {selectMode ? (
-                  <TableColumn className="w-12 px-4 whitespace-nowrap overflow-hidden">
-                    <Checkbox
-                      isSelected={
-                        selectedIds.size === sortedTunnels.length &&
-                        sortedTunnels.length > 0
-                      }
-                      onValueChange={(checked) =>
-                        checked ? selectAll() : deselectAll()
-                      }
-                    />
-                  </TableColumn>
-                ) : (
-                  <TableColumn className="w-0 p-0 overflow-hidden text-[0px]" />
-                )}
-                <TableColumn>隧道名称</TableColumn>
-                <TableColumn>类型</TableColumn>
-                <TableColumn>拓扑</TableColumn>
-                <TableColumn>流量统计</TableColumn>
-                <TableColumn>操作</TableColumn>
-              </TableHeader>
-              <TableBody items={sortedTunnels}>
-                {(tunnel) => {
-                  const typeDisplay = getTunnelTypeDisplay(tunnel.type);
-                  const tunnelTypeChipClassName =
-                    tunnel.type === 1
-                      ? "text-[10px] h-5 bg-primary-100 text-primary-800 border-primary-300 dark:bg-primary-900/45 dark:text-primary-200 dark:border-primary-700"
-                      : "text-[10px] h-5 bg-success-100 text-success-800 border-success-300 dark:bg-success-900/35 dark:text-success-200 dark:border-success-700";
-                  const bestExitStateContent = renderBestExitState(
-                    tunnel.bestExitState,
-                  );
+              {sortedTunnels.map((tunnel, index) => {
+                const entryNodeObj = nodes.find(
+                  (n) => n.id === tunnel.inNodeId?.[0]?.nodeId,
+                );
+                const ixNodeObj = nodes.find(
+                  (n) => n.id === tunnel.outNodeId?.[0]?.nodeId,
+                );
+                const entryName =
+                  tunnel.entryNodeName ||
+                  entryNodeObj?.name ||
+                  (tunnel.inNodeId?.[0]?.nodeId
+                    ? `节点 #${tunnel.inNodeId[0].nodeId}`
+                    : "未配置入口");
+                const ixName =
+                  tunnel.ixNodeName ||
+                  ixNodeObj?.name ||
+                  (tunnel.outNodeId?.[0]?.nodeId
+                    ? `节点 #${tunnel.outNodeId[0].nodeId}`
+                    : tunnel.type === 1
+                      ? "直连单端口"
+                      : "未配置 IX");
+                const ixConnectIp =
+                  tunnel.ixConnectIp ||
+                  tunnel.outNodeId?.[0]?.connectIp ||
+                  ixNodeObj?.serverIpV4 ||
+                  ixNodeObj?.serverIp ||
+                  "";
+                const ixPort =
+                  tunnel.ixPort || tunnel.outNodeId?.[0]?.port || 0;
+                const ixEndpoint =
+                  tunnel.type === 2
+                    ? ixConnectIp && ixPort > 0
+                      ? `${ixConnectIp}:${ixPort}`
+                      : ixConnectIp || (ixPort > 0 ? `:${ixPort}` : "未分配端口")
+                    : tunnel.inIp || entryNodeObj?.serverIpV4 || "-";
+                const transportLabel = (
+                  tunnel.transportProtocol ||
+                  tunnel.outNodeId?.[0]?.protocol ||
+                  tunnel.protocol ||
+                  "tcp"
+                ).toUpperCase();
+                const forwardCount = tunnel.forwardCount ?? 0;
+                const groupCount = tunnel.groupCount ?? 0;
+                const groupNames = tunnel.groupNames || [];
+                const entryOnline =
+                  (tunnel.entryNodeStatus ?? entryNodeObj?.status ?? 1) === 1;
+                const ixOnline =
+                  tunnel.type !== 2 ||
+                  (tunnel.ixNodeStatus ?? ixNodeObj?.status ?? 1) === 1;
+                const statusChip =
+                  !entryOnline || !ixOnline
+                    ? { text: "节点离线", color: "danger" as const }
+                    : tunnel.status !== 1
+                      ? { text: "已禁用", color: "default" as const }
+                      : forwardCount === 0 && groupCount === 0
+                        ? { text: "未关联业务", color: "default" as const }
+                        : { text: "运行中", color: "success" as const };
 
-                  return (
-                    <TableRow key={tunnel.id}>
-                      {selectMode ? (
-                        <TableCell className="px-4">
-                          <Checkbox
-                            isSelected={selectedIds.has(tunnel.id)}
-                            onValueChange={() => toggleSelect(tunnel.id)}
+                return (
+                  <SortableItem key={tunnel.id} id={tunnel.id}>
+                    {(listeners) => (
+                      <Card
+                        className="overflow-hidden border border-divider/80 bg-content1/90 shadow-sm transition-colors hover:border-primary/40"
+                        data-testid={`tunnel-row-${tunnel.id}`}
+                        data-tunnel-id={tunnel.id}
+                        data-tunnel-order={index}
+                      >
+                        <CardBody className="px-4 py-3.5">
+                          <TunnelRedeployStatus
+                            row={redeploy.state?.rows[tunnel.id]}
                           />
-                        </TableCell>
-                      ) : (
-                        <TableCell className="w-0 p-0 overflow-hidden text-[0px]" />
-                      )}
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <div
-                            className={`shrink-0 w-2 h-2 rounded-full ${
-                              tunnel.status === 1 ? "bg-success" : "bg-danger"
-                            }`}
-                          />
-                          <span className="font-medium text-foreground text-sm">
-                            {tunnel.name}
-                          </span>
-                        </div>
-                        <TunnelRedeployStatus
-                          row={redeploy.state?.rows[tunnel.id]}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Chip
-                          className={tunnelTypeChipClassName}
-                          color={typeDisplay.color as any}
-                          size="sm"
-                          variant="flat"
-                        >
-                          {typeDisplay.text}
-                        </Chip>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex min-w-0 flex-col gap-1.5">
-                          <div className="flex items-center gap-1.5 text-xs">
-                            <span className="font-semibold text-primary-700 dark:text-primary-400">
-                              {tunnel.inNodeId?.length || 0}入口
-                            </span>
-                            <span className="text-default-400">→</span>
-                            <span className="font-semibold text-secondary-700 dark:text-secondary-400">
-                              {tunnel.type === 2
-                                ? tunnel.chainNodes?.length || 0
-                                : 0}
-                              跳
-                            </span>
-                            <span className="text-default-400">→</span>
-                            <span className="font-semibold text-success-700 dark:text-success-400">
-                              {tunnel.type === 2
-                                ? tunnel.outNodeId?.length || 0
-                                : tunnel.inNodeId?.length || 0}
-                              出口
-                            </span>
-                          </div>
-                          {bestExitStateContent}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="text-default-500">
-                            {getTunnelFlowDisplay(tunnel.flow)}
-                          </span>
-                          <span className="text-default-300">|</span>
-                          <span className="text-default-500">
-                            {tunnel.trafficRatio}x
-                          </span>
-                          {tunnel.type === 2 && tunnel.ipPreference && (
-                            <>
-                              <span className="text-default-300">|</span>
-                              <span className="text-default-500">
-                                {tunnel.ipPreference === "v4" ? "IPv4" : "IPv6"}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-max">
-                          <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-400"
-                            isDisabled={redeploy.state?.running}
-                            size="sm"
-                            variant="flat"
-                            onPress={() => handleEdit(tunnel)}
-                          >
-                            编辑
-                          </Button>
-                          <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-950/30 dark:text-amber-400"
-                            size="sm"
-                            variant="flat"
-                            onPress={() => handleDiagnose(tunnel)}
-                          >
-                            诊断
-                          </Button>
-                          <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 dark:text-rose-400"
-                            isDisabled={redeploy.state?.running}
-                            size="sm"
-                            variant="flat"
-                            onPress={() => handleDelete(tunnel)}
-                          >
-                            删除
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                }}
-              </TableBody>
-            </Table>
-          </Card>
-        ) : (
-          <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
-            <SortableContext
-              items={sortableTunnelIds}
-              strategy={rectSortingStrategy}
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                {sortedTunnels.map((tunnel) => {
-                  const typeDisplay = getTunnelTypeDisplay(tunnel.type);
-                  const tunnelTypeChipClassName =
-                    tunnel.type === 1
-                      ? "text-xs bg-primary-100 text-primary-800 border-primary-300 dark:bg-primary-900/45 dark:text-primary-200 dark:border-primary-700"
-                      : "text-xs bg-success-100 text-success-800 border-success-300 dark:bg-success-900/35 dark:text-success-200 dark:border-success-700";
-                  const bestExitStateContent = renderBestExitState(
-                    tunnel.bestExitState,
-                  );
-
-                  return (
-                    <SortableItem key={tunnel.id} id={tunnel.id}>
-                      {(listeners) => (
-                        <Card
-                          key={tunnel.id}
-                          className="group overflow-hidden bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]"
-                        >
-                          <CardHeader className="pb-2 md:pb-2">
-                            <div className="flex justify-between items-start w-full">
+                          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                            {/* 左侧：拖拽手柄 + 名称 + 状态 + 拓扑 */}
+                            <div className="flex min-w-0 flex-1 items-start gap-3">
                               {selectMode && (
                                 <Checkbox
-                                  className="mr-2"
+                                  className="mt-1 shrink-0"
                                   isSelected={selectedIds.has(tunnel.id)}
                                   onValueChange={() => toggleSelect(tunnel.id)}
                                 />
                               )}
-                              <div className="flex-1 min-w-0">
-                                <h3 className="font-semibold text-foreground truncate text-sm">
-                                  {tunnel.name}
-                                </h3>
-                                <div className="flex items-center gap-1.5 mt-1">
-                                  <Chip
-                                    className={tunnelTypeChipClassName}
-                                    color={typeDisplay.color as any}
-                                    size="sm"
-                                    variant="flat"
-                                  >
-                                    {typeDisplay.text}
-                                  </Chip>
-                                </div>
-                              </div>
                               <div
-                                className="cursor-grab active:cursor-grabbing p-1 -mr-1 text-default-400 hover:text-default-600 transition-colors touch-manipulation flex-shrink-0"
+                                className="mt-0.5 shrink-0 cursor-grab rounded p-1 text-default-400 transition-colors hover:bg-default-100 hover:text-default-700 active:cursor-grabbing touch-manipulation"
                                 {...listeners}
+                                aria-label={`拖拽排序 ${tunnel.name}`}
                                 style={{ touchAction: "none" }}
-                                title="拖拽排序"
+                                title="拖拽调整隧道顺序"
                               >
                                 <svg
                                   aria-hidden="true"
-                                  className="w-4 h-4"
+                                  className="h-4 w-4"
                                   fill="currentColor"
                                   viewBox="0 0 20 20"
                                 >
                                   <path d="M7 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 2zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 7 14zm6-8a2 2 0 1 1-.001-4.001A2 2 0 0 1 13 6zm0 2a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 8zm0 6a2 2 0 1 1 .001 4.001A2 2 0 0 1 13 14z" />
                                 </svg>
                               </div>
-                            </div>
-                          </CardHeader>
 
-                          <CardBody className="pt-0 pb-3 md:pt-0 md:pb-3">
-                            <TunnelRedeployStatus
-                              row={redeploy.state?.rows[tunnel.id]}
-                            />
-                            <div className="space-y-3">
-                              {/* 拓扑结构 */}
-                              <div className="pt-2 border-t border-divider">
-                                <div className="flex items-center justify-center gap-2 text-xs">
-                                  {/* 入口节点 */}
-                                  <div className="flex items-center gap-1 px-2 py-1 bg-primary-50/30 dark:bg-primary-100/20 backdrop-blur-md rounded border border-primary-200/50 dark:border-primary-300/20">
-                                    <svg
-                                      aria-hidden="true"
-                                      className="w-3 h-3 text-primary-600"
-                                      fill="currentColor"
-                                      viewBox="0 0 20 20"
-                                    >
-                                      <path
-                                        clipRule="evenodd"
-                                        d="M3 4a1 1 0 011-1h12a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm2 2v8h10V6H5z"
-                                        fillRule="evenodd"
-                                      />
-                                    </svg>
-                                    <span className="font-semibold text-primary-700 dark:text-primary-400">
-                                      {tunnel.inNodeId?.length || 0}入口
-                                    </span>
-                                  </div>
-
-                                  {/* 箭头 */}
-                                  <svg
-                                    aria-hidden="true"
-                                    className="w-4 h-4 text-default-400"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-sm font-semibold text-foreground sm:text-base">
+                                    {tunnel.name}
+                                  </h3>
+                                  <Chip
+                                    color={statusChip.color}
+                                    size="sm"
+                                    variant="flat"
                                   >
-                                    <path
-                                      d="M9 5l7 7-7 7"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      strokeWidth={2}
-                                    />
-                                  </svg>
-
-                                  {/* 转发链 */}
-                                  <div className="flex items-center gap-1 px-2 py-1 bg-secondary-50/30 dark:bg-secondary-100/20 backdrop-blur-md rounded border border-secondary-200/50 dark:border-secondary-300/20">
-                                    <svg
-                                      aria-hidden="true"
-                                      className="w-3 h-3 text-secondary-600"
-                                      fill="currentColor"
-                                      viewBox="0 0 20 20"
-                                    >
-                                      <path
-                                        clipRule="evenodd"
-                                        d="M12.586 4.586a2 2 0 112.828 2.828l-3 3a2 2 0 01-2.828 0 1 1 0 00-1.414 1.414 4 4 0 005.656 0l3-3a4 4 0 00-5.656-5.656l-1.5 1.5a1 1 0 101.414 1.414l1.5-1.5zm-5 5a2 2 0 012.828 0 1 1 0 101.414-1.414 4 4 0 00-5.656 0l-3 3a4 4 0 105.656 5.656l1.5-1.5a1 1 0 10-1.414-1.414l-1.5 1.5a2 2 0 11-2.828-2.828l3-3z"
-                                        fillRule="evenodd"
-                                      />
-                                    </svg>
-                                    <span className="font-semibold text-secondary-700 dark:text-secondary-400">
-                                      {tunnel.type === 2
-                                        ? tunnel.chainNodes?.length || 0
-                                        : 0}
-                                      跳
-                                    </span>
-                                  </div>
-
-                                  {/* 箭头 */}
-                                  <svg
-                                    aria-hidden="true"
-                                    className="w-4 h-4 text-default-400"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
+                                    {statusChip.text}
+                                  </Chip>
+                                  <Chip
+                                    color="primary"
+                                    size="sm"
+                                    variant="flat"
                                   >
-                                    <path
-                                      d="M9 5l7 7-7 7"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      strokeWidth={2}
-                                    />
-                                  </svg>
+                                    {transportLabel}
+                                  </Chip>
+                                  {(() => {
+                                    const nowMs = Date.now();
+                                    const epIds = [
+                                      tunnel.inNodeId?.[0]?.nodeId,
+                                      tunnel.outNodeId?.[0]?.nodeId,
+                                    ].filter((id): id is number => typeof id === "number" && id > 0);
+                                    const warnings: string[] = [];
+                                    for (const nid of epIds) {
+                                      const nd = nodes.find((n) => n.id === nid);
+                                      if (!nd) continue;
+                                      if (nd.status !== 1) {
+                                        warnings.push(`${nd.name}离线`);
+                                      } else {
+                                        const lastHb = Number(nd.liveness?.lastHeartbeat || 0);
+                                        const age = lastHb > 0 ? Math.floor((nowMs - lastHb) / 1000) : 0;
+                                        if (age > 15) warnings.push(`${nd.name}心跳滞后${age}s`);
+                                      }
+                                    }
+                                    if (warnings.length === 0) return null;
+                                    return (
+                                      <Chip
+                                        color="warning"
+                                        data-testid={`tunnel-heartbeat-hint-${tunnel.id}`}
+                                        size="sm"
+                                        variant="flat"
+                                      >
+                                        {warnings.join(" · ")}
+                                      </Chip>
+                                    );
+                                  })()}
+                                </div>
 
-                                  {/* 出口节点 */}
-                                  <div className="flex items-center gap-1 px-2 py-1 bg-success-50/30 dark:bg-success-100/20 backdrop-blur-md rounded border border-success-200/50 dark:border-success-300/20">
-                                    <svg
-                                      aria-hidden="true"
-                                      className="w-3 h-3 text-success-600"
-                                      fill="currentColor"
-                                      viewBox="0 0 20 20"
-                                    >
-                                      <path
-                                        clipRule="evenodd"
-                                        d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-8.707l-3-3a1 1 0 00-1.414 0l-3 3a1 1 0 001.414 1.414L9 9.414V13a1 1 0 102 0V9.414l1.293 1.293a1 1 0 001.414-1.414z"
-                                        fillRule="evenodd"
-                                      />
-                                    </svg>
-                                    <span className="font-semibold text-success-700 dark:text-success-400">
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-default-600 sm:text-sm">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-default-400">路径：</span>
+                                    <span className="font-medium text-foreground">
+                                      {entryName}
+                                    </span>
+                                    {tunnel.type === 2 && (
+                                      <>
+                                        <span className="text-default-400">→</span>
+                                        <span className="font-medium text-foreground">
+                                          {ixName}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-default-400">
                                       {tunnel.type === 2
-                                        ? tunnel.outNodeId?.length || 0
-                                        : tunnel.inNodeId?.length || 0}
-                                      出口
+                                        ? "IX 固定入口："
+                                        : "入口地址："}
+                                    </span>
+                                    <code
+                                      className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-xs font-medium text-foreground break-all"
+                                      data-testid={`tunnel-endpoint-${tunnel.id}`}
+                                    >
+                                      {ixEndpoint}
+                                    </code>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-default-400">关联：</span>
+                                    <span>
+                                      {forwardCount} 条业务
+                                      {groupCount > 0
+                                        ? ` · ${groupCount} 个分组${
+                                            groupNames.length > 0
+                                              ? `（${groupNames.join("、")}）`
+                                              : ""
+                                          }`
+                                        : " · 未关联分组"}
                                     </span>
                                   </div>
                                 </div>
-                                {bestExitStateContent && (
-                                  <div className="mt-2 flex min-w-0 justify-center">
-                                    {bestExitStateContent}
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* 流量配置 */}
-                              <div
-                                className={`grid gap-2 ${tunnel.type === 2 && tunnel.ipPreference ? "grid-cols-3" : "grid-cols-2"}`}
-                              >
-                                <div className="text-center p-1.5 bg-white/5 dark:bg-black/5 backdrop-blur-3xl rounded-lg border border-divider">
-                                  <div className="text-xs text-default-500">
-                                    流量计算
-                                  </div>
-                                  <div className="text-sm font-semibold text-foreground mt-0.5">
-                                    {getTunnelFlowDisplay(tunnel.flow)}
-                                  </div>
-                                </div>
-                                <div className="text-center p-1.5 bg-white/5 dark:bg-black/5 backdrop-blur-3xl rounded-lg border border-divider">
-                                  <div className="text-xs text-default-500">
-                                    流量倍率
-                                  </div>
-                                  <div className="text-sm font-semibold text-foreground mt-0.5">
-                                    {tunnel.trafficRatio}x
-                                  </div>
-                                </div>
-                                {tunnel.type === 2 && tunnel.ipPreference && (
-                                  <div className="text-center p-1.5 bg-white/5 dark:bg-black/5 backdrop-blur-3xl rounded-lg border border-divider">
-                                    <div className="text-xs text-default-500">
-                                      连接偏好
-                                    </div>
-                                    <div className="text-sm font-semibold text-foreground mt-0.5">
-                                      {tunnel.ipPreference === "v4"
-                                        ? "IPv4"
-                                        : "IPv6"}
-                                    </div>
-                                  </div>
-                                )}
                               </div>
                             </div>
 
-                            <div className="flex gap-1.5 mt-3">
+                            {/* 右侧：排序微调 + 操作按钮 */}
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                              {sortedTunnels.length > 1 && (
+                                <>
+                                  <Button
+                                    aria-label={`上移 ${tunnel.name}`}
+                                    isDisabled={index === 0}
+                                    isIconOnly
+                                    size="sm"
+                                    title="上移"
+                                    variant="flat"
+                                    onPress={() => moveTunnelOrder(tunnel.id, -1)}
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Button
+                                    aria-label={`下移 ${tunnel.name}`}
+                                    isDisabled={index === sortedTunnels.length - 1}
+                                    isIconOnly
+                                    size="sm"
+                                    title="下移"
+                                    variant="flat"
+                                    onPress={() => moveTunnelOrder(tunnel.id, 1)}
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </Button>
+                                </>
+                              )}
                               <Button
-                                className="flex-1 min-h-8"
                                 color="primary"
                                 isDisabled={redeploy.state?.running}
                                 size="sm"
-                                startContent={
-                                  <svg
-                                    aria-hidden="true"
-                                    className="w-3 h-3"
-                                    fill="currentColor"
-                                    viewBox="0 0 20 20"
-                                  >
-                                    <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" />
-                                  </svg>
-                                }
                                 variant="flat"
                                 onPress={() => handleEdit(tunnel)}
                               >
                                 编辑
                               </Button>
                               <Button
-                                className="flex-1 min-h-8"
-                                color="warning"
+                                color="secondary"
                                 size="sm"
-                                startContent={
-                                  <svg
-                                    aria-hidden="true"
-                                    className="w-3 h-3"
-                                    fill="currentColor"
-                                    viewBox="0 0 20 20"
-                                  >
-                                    <path
-                                      clipRule="evenodd"
-                                      d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-                                      fillRule="evenodd"
-                                    />
-                                  </svg>
-                                }
                                 variant="flat"
-                                onPress={() => handleDiagnose(tunnel)}
+                                onPress={() =>
+                                  setSpeedtestPair({
+                                    src: tunnel.inNodeId?.[0]?.nodeId,
+                                    dst: tunnel.outNodeId?.[0]?.nodeId,
+                                    name: tunnel.name,
+                                  })
+                                }
                               >
-                                诊断
+                                测速
                               </Button>
                               <Button
-                                className="flex-1 min-h-8"
+                                color="warning"
+                                size="sm"
+                                variant="flat"
+                                onPress={() => void handleOpenLatencyTest(tunnel)}
+                              >
+                                测试延迟
+                              </Button>
+                              <Button
                                 color="danger"
                                 isDisabled={redeploy.state?.running}
                                 size="sm"
-                                startContent={
-                                  <svg
-                                    aria-hidden="true"
-                                    className="w-3 h-3"
-                                    fill="currentColor"
-                                    viewBox="0 0 20 20"
-                                  >
-                                    <path
-                                      clipRule="evenodd"
-                                      d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"
-                                      fillRule="evenodd"
-                                    />
-                                    <path
-                                      clipRule="evenodd"
-                                      d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 012 0v4a1 1 0 11-2 0V7zM12 7a1 1 0 012 0v4a1 1 0 11-2 0V7z"
-                                      fillRule="evenodd"
-                                    />
-                                  </svg>
-                                }
                                 variant="flat"
                                 onPress={() => handleDelete(tunnel)}
                               >
                                 删除
                               </Button>
                             </div>
-                          </CardBody>
-                        </Card>
-                      )}
-                    </SortableItem>
-                  );
-                })}
-              </div>
-            </SortableContext>
-          </DndContext>
-        )
+                          </div>
+                        </CardBody>
+                      </Card>
+                    )}
+                  </SortableItem>
+                );
+              })}
+            </div>
+          </SortableContext>
+        </DndContext>
       ) : (
         /* 空状态 */
         <Card className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-3xl border border-white/80 dark:border-white/10 shadow-[0_15px_35px_rgba(0,0,0,0.1)]">
@@ -2275,929 +2228,331 @@ export default function TunnelPage() {
                 </h2>
                 <p className="text-small text-default-500">
                   {isEdit
-                    ? "修改节点配置会中断现有连接，隧道类型不可修改"
-                    : "创建新的隧道配置"}
+                    ? editingTunnelDeps.groupCount > 0 ||
+                      editingTunnelDeps.forwardCount > 0
+                      ? "当前隧道已关联业务分组或业务，仅支持修改名称，不可直接变更节点或固定端口。"
+                      : "修改未关联业务的隧道配置。"
+                    : "创建前置入口到 IX 中转的固定端口隧道（非 TLS TCP，纯 IPv4）。"}
                 </p>
               </ModalHeader>
               <ModalBody>
-                <div className="space-y-4">
-                  <Input
-                    errorMessage={errors.name}
-                    isInvalid={!!errors.name}
-                    label="隧道名称"
-                    placeholder="请输入隧道名称"
-                    value={form.name}
-                    variant="bordered"
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, name: e.target.value }))
-                    }
-                  />
+                {(() => {
+                  const structureLocked =
+                    isEdit &&
+                    (editingTunnelDeps.groupCount > 0 ||
+                      editingTunnelDeps.forwardCount > 0);
+                  const selectedEntryId = form.inNodeId?.[0]?.nodeId || 0;
+                  const selectedIxId =
+                    (form.outNodeId || []).find((ct) => ct.nodeId > 0)
+                      ?.nodeId || 0;
+                  const selectedIxNode = nodes.find(
+                    (n) => n.id === selectedIxId,
+                  );
+                  const ixIpv4Options = selectedIxId
+                    ? getNodeIPv4Options(selectedIxId)
+                    : [];
+                  const currentConnectIp =
+                    form.outNodeId?.[0]?.connectIp ||
+                    (selectedIxId ? getDefaultIXConnectIP(selectedIxId) : "");
+                  const isLegacyMultiExit = isLegacyMultiNodeTunnelPath(
+                    form.outNodeId,
+                  );
+                  const entryOptions = isEdit
+                    ? Array.from(
+                        new Map(
+                          [
+                            ...entryRoleNodes,
+                            ...nodes.filter((n) => n.id === selectedEntryId),
+                          ].map((n) => [n.id, n]),
+                        ).values(),
+                      )
+                    : entryRoleNodes;
+                  const ixOptions = isEdit
+                    ? Array.from(
+                        new Map(
+                          [
+                            ...ixRoleNodes,
+                            ...nodes.filter((n) => n.id === selectedIxId),
+                          ].map((n) => [n.id, n]),
+                        ).values(),
+                      )
+                    : ixRoleNodes;
 
-                  <Select
-                    description={isEdit ? "编辑时无法修改隧道类型" : undefined}
-                    errorMessage={errors.type}
-                    isDisabled={isEdit}
-                    isInvalid={!!errors.type}
-                    label="隧道类型"
-                    placeholder="请选择隧道类型"
-                    selectedKeys={[form.type.toString()]}
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selectedKey = Array.from(keys)[0] as string;
-
-                      if (selectedKey) {
-                        handleTypeChange(parseInt(selectedKey));
-                      }
-                    }}
-                  >
-                    <SelectItem key="1">端口转发</SelectItem>
-                    <SelectItem key="2">隧道转发</SelectItem>
-                  </Select>
-
-                  <Divider />
-                  <h3 className="text-lg font-semibold">入口配置</h3>
-
-                  <div className="space-y-2">
-                    <Select
-                      disabledKeys={[
-                        ...nodes
-                          .filter(
-                            (node) =>
-                              node.status !== 1 &&
-                              !(
-                                isEdit &&
-                                form.inNodeId.some(
-                                  (ct) => ct.nodeId === node.id,
-                                )
-                              ),
-                          )
-                          .map((node) => node.id.toString()),
-                        ...(form.outNodeId || []).map((ct) =>
-                          ct.nodeId.toString(),
-                        ),
-                        ...getSelectedChainNodeIds().map((id) => id.toString()),
-                      ]}
-                      errorMessage={errors.inNodeId}
-                      isInvalid={!!errors.inNodeId}
-                      label="入口节点"
-                      placeholder="请选择入口节点（可多选）"
-                      selectedKeys={form.inNodeId.map((ct) =>
-                        ct.nodeId.toString(),
-                      )}
-                      selectionMode="multiple"
-                      variant="bordered"
-                      onSelectionChange={(keys) => {
-                        const selectedIds = toSelectedNodeIds(keys);
-
-                        setForm((prev) => ({
-                          ...prev,
-                          inNodeId: mergeOrderedNodes(
-                            prev.inNodeId,
-                            selectedIds,
-                            (nodeId) => ({ nodeId, chainType: 1 }),
-                          ),
-                        }));
-                      }}
-                    >
-                      {nodes.map((node) => (
-                        <SelectItem key={node.id} textValue={`${node.name}`}>
-                          <div className="flex items-center justify-between">
-                            <span>{node.name}</span>
-                            <div className="flex items-center gap-2">
-                              <Chip
-                                color={
-                                  node.status === 1 ? "success" : "default"
-                                }
-                                size="sm"
-                                variant="flat"
-                              >
-                                {node.status === 1 ? "在线" : "离线"}
-                              </Chip>
-                              {form.outNodeId &&
-                                form.outNodeId.some(
-                                  (ct) => ct.nodeId === node.id,
-                                ) && (
-                                  <Chip color="danger" size="sm" variant="flat">
-                                    已选为出口
-                                  </Chip>
-                                )}
-                              {getSelectedChainNodeIds().includes(node.id) && (
-                                <Chip color="primary" size="sm" variant="flat">
-                                  已选为转发链
-                                </Chip>
-                              )}
-                            </div>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </Select>
-                  </div>
-
-                  {/* 隧道转发时显示转发链配置 */}
-                  {form.type === 2 && (
-                    <>
-                      <Divider />
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-lg font-semibold">转发链配置</h3>
-                        <Button
-                          color="primary"
-                          size="sm"
-                          startContent={
-                            <svg
-                              aria-hidden="true"
-                              className="w-4 h-4"
-                              fill="none"
-                              stroke="currentColor"
-                              viewBox="0 0 24 24"
-                            >
-                              <path
-                                d="M12 4v16m8-8H4"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                              />
-                            </svg>
-                          }
+                  return (
+                    <div className="space-y-4">
+                      {structureLocked && (
+                        <Alert
+                          color="warning"
+                          description={`该隧道已关联 ${editingTunnelDeps.groupCount} 个业务分组、${editingTunnelDeps.forwardCount} 条业务，为避免中断在线业务，入口节点、IX 节点和固定端口已锁定；重命名隧道名称不会影响业务运行。`}
                           variant="flat"
-                          onPress={() => {
-                            // 添加新的一跳（一个空组，或包含占位节点）
+                        />
+                      )}
+
+                      <Input
+                        errorMessage={errors.name}
+                        isInvalid={!!errors.name}
+                        label="隧道名称"
+                        placeholder="例如：广州2号到前海IX2隧道"
+                        value={form.name}
+                        variant="bordered"
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, name: e.target.value }))
+                        }
+                      />
+
+                      {/* 1. 入口节点（前置入口角色筛选） */}
+                      {entryOptions.length === 0 ? (
+                        <div className="rounded-xl border border-warning-200 bg-warning-50/70 p-3 text-xs text-warning-800 space-y-2">
+                          <div className="font-medium">
+                            暂无可选前置入口节点
+                          </div>
+                          <div>
+                            请先前往「节点管理」将广州前置节点角色设置为「前置入口」。
+                          </div>
+                          <Button
+                            color="warning"
+                            size="sm"
+                            variant="flat"
+                            onPress={() => {
+                              setModalOpen(false);
+                              navigate("/node");
+                            }}
+                          >
+                            前往节点管理设置角色
+                          </Button>
+                        </div>
+                      ) : (
+                        <Select
+                          disabledKeys={[
+                            ...entryOptions
+                              .filter(
+                                (node) =>
+                                  node.status !== 1 &&
+                                  !(isEdit && node.id === selectedEntryId),
+                              )
+                              .map((node) => node.id.toString()),
+                            ...(selectedIxId ? [String(selectedIxId)] : []),
+                          ]}
+                          errorMessage={errors.inNodeId}
+                          isDisabled={structureLocked}
+                          isInvalid={!!errors.inNodeId}
+                          label="入口节点（前置）"
+                          placeholder="请选择前置入口节点"
+                          selectedKeys={
+                            selectedEntryId ? [String(selectedEntryId)] : []
+                          }
+                          selectionMode="single"
+                          variant="bordered"
+                          onSelectionChange={(keys) => {
+                            const selectedId = Number(
+                              Array.from(keys)[0] || 0,
+                            );
                             setForm((prev) => ({
                               ...prev,
-                              chainNodes: [
-                                ...(prev.chainNodes || []),
-                                [
-                                  {
-                                    nodeId: -1,
-                                    chainType: 2,
-                                    protocol: tunnelTransportFallback,
-                                    strategy: FIXED_TUNNEL_STRATEGY,
-                                  },
-                                ],
-                              ],
+                              inNodeId:
+                                selectedId > 0
+                                  ? [{ nodeId: selectedId, chainType: 1 }]
+                                  : [],
                             }));
                           }}
                         >
-                          添加一跳
-                        </Button>
-                      </div>
-
-                      {getChainGroups().length > 0 && (
-                        <div className="space-y-3">
-                          {getChainGroups().map((groupNodes, groupIndex) => {
-                            const protocol =
-                              groupNodes.length > 0
-                                ? groupNodes[0].protocol ||
-                                  tunnelTransportFallback
-                                : tunnelTransportFallback;
-                            const groupSelectedNodeIds = groupNodes
-                              .filter((ct) => ct.nodeId !== -1)
-                              .map((ct) => ct.nodeId);
-                            const groupIpOptions =
-                              getCommonIpOptions(groupSelectedNodeIds);
-                            const isMultiNodeGroup =
-                              isLegacyMultiNodeTunnelPath(groupNodes);
-                            const selectedGroupConnectIp =
-                              groupNodes.length > 0
-                                ? groupNodes[0].connectIp || ""
-                                : "";
-
-                            return (
-                              <div
-                                key={groupIndex}
-                                className="border border-default-200 rounded-lg p-3"
-                              >
-                                <div className="flex items-center justify-between mb-2">
-                                  <span className="text-sm font-medium text-default-600">
-                                    第{groupIndex + 1}跳
-                                  </span>
-                                  <Button
-                                    isIconOnly
-                                    aria-label={`删除第${groupIndex + 1}跳`}
-                                    color="danger"
-                                    size="sm"
-                                    variant="light"
-                                    onPress={() => removeChainNode(groupIndex)}
-                                  >
-                                    <svg
-                                      aria-hidden="true"
-                                      className="w-4 h-4"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      viewBox="0 0 24 24"
-                                    >
-                                      <path
-                                        d="M6 18L18 6M6 6l12 12"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                      />
-                                    </svg>
-                                  </Button>
-                                </div>
-
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                                  {/* 节点选择 - 移动端100%，桌面端50% */}
-                                  <div className="col-span-1 md:col-span-2">
-                                    <Select
-                                      classNames={{
-                                        label: "text-xs",
-                                        value: "text-sm",
-                                      }}
-                                      disabledKeys={[
-                                        ...nodes
-                                          .filter(
-                                            (node) =>
-                                              node.status !== 1 &&
-                                              !(
-                                                isEdit &&
-                                                groupNodes.some(
-                                                  (ct) =>
-                                                    ct.nodeId === node.id &&
-                                                    ct.nodeId !== -1,
-                                                )
-                                              ),
-                                          )
-                                          .map((node) => node.id.toString()),
-                                        ...form.inNodeId.map((ct) =>
-                                          ct.nodeId.toString(),
-                                        ),
-                                        ...(form.outNodeId || []).map((ct) =>
-                                          ct.nodeId.toString(),
-                                        ),
-                                        // 排除其他跳数已选的节点
-                                        ...(form.chainNodes || [])
-                                          .flatMap((group, idx) =>
-                                            idx !== groupIndex
-                                              ? group.map((ct) => ct.nodeId)
-                                              : [],
-                                          )
-                                          .filter((id) => id !== -1)
-                                          .map((id) => id.toString()),
-                                      ]}
-                                      dropdownPlacement="top"
-                                      isDisabled={isEdit && isMultiNodeGroup}
-                                      label="节点"
-                                      placeholder={
-                                        isMultiNodeGroup
-                                          ? "旧多节点配置保持不变"
-                                          : "选择固定节点"
-                                      }
-                                      selectedKeys={groupNodes
-                                        .filter((ct) => ct.nodeId !== -1)
-                                        .map((ct) => ct.nodeId.toString())}
-                                      selectionMode={
-                                        isMultiNodeGroup ? "multiple" : "single"
-                                      }
-                                      size="sm"
-                                      variant="bordered"
-                                      onSelectionChange={(keys) => {
-                                        if (isEdit && isMultiNodeGroup) return;
-                                        syncChainGroupNodes(
-                                          groupIndex,
-                                          toSelectedNodeIds(keys),
-                                        );
-                                      }}
-                                    >
-                                      {nodes.map((node) => (
-                                        <SelectItem
-                                          key={node.id}
-                                          textValue={`${node.name}`}
-                                        >
-                                          <div className="flex items-center justify-between">
-                                            <span className="text-sm">
-                                              {node.name}
-                                            </span>
-                                            <div className="flex items-center gap-2">
-                                              <Chip
-                                                color={
-                                                  node.status === 1
-                                                    ? "success"
-                                                    : "default"
-                                                }
-                                                size="sm"
-                                                variant="flat"
-                                              >
-                                                {node.status === 1
-                                                  ? "在线"
-                                                  : "离线"}
-                                              </Chip>
-                                              {form.inNodeId.some(
-                                                (ct) => ct.nodeId === node.id,
-                                              ) && (
-                                                <Chip
-                                                  color="warning"
-                                                  size="sm"
-                                                  variant="flat"
-                                                >
-                                                  已选为入口
-                                                </Chip>
-                                              )}
-                                              {form.outNodeId &&
-                                                form.outNodeId.some(
-                                                  (ct) => ct.nodeId === node.id,
-                                                ) && (
-                                                  <Chip
-                                                    color="danger"
-                                                    size="sm"
-                                                    variant="flat"
-                                                  >
-                                                    已选为出口
-                                                  </Chip>
-                                                )}
-                                              {/* 显示是否在其他跳数中被选择 */}
-                                              {(form.chainNodes || []).some(
-                                                (group, idx) =>
-                                                  idx !== groupIndex &&
-                                                  group.some(
-                                                    (ct) =>
-                                                      ct.nodeId === node.id &&
-                                                      ct.nodeId !== -1,
-                                                  ),
-                                              ) && (
-                                                <Chip
-                                                  color="primary"
-                                                  size="sm"
-                                                  variant="flat"
-                                                >
-                                                  已选为其他跳
-                                                </Chip>
-                                              )}
-                                            </div>
-                                          </div>
-                                        </SelectItem>
-                                      ))}
-                                    </Select>
-                                  </div>
-
-                                  {/* 节点间隧道传输 - 25% */}
-                                  <Select
-                                    classNames={{
-                                      label: "text-xs",
-                                      value: "text-sm",
-                                    }}
-                                    label="隧道传输"
-                                    placeholder="选择节点间传输"
-                                    selectedKeys={[protocol]}
-                                    size="sm"
-                                    variant="bordered"
-                                    onSelectionChange={(keys) => {
-                                      const selectedKey = Array.from(
-                                        keys,
-                                      )[0] as string;
-
-                                      if (selectedKey) {
-                                        updateChainProtocol(
-                                          groupIndex,
-                                          selectedKey,
-                                        );
-                                      }
-                                    }}
-                                  >
-                                    <SelectItem key="tls">TLS</SelectItem>
-                                    <SelectItem key="wss">WSS</SelectItem>
-                                    <SelectItem key="tcp">TCP</SelectItem>
-                                    <SelectItem key="mtls">MTLS</SelectItem>
-                                    <SelectItem key="mwss">MWSS</SelectItem>
-                                    <SelectItem key="mtcp">MTCP</SelectItem>
-                                    <SelectItem key="kcp">KCP</SelectItem>
-                                  </Select>
-                                </div>
-
-                                {isEdit && isMultiNodeGroup && (
-                                  <p className="mt-2 text-xs text-default-500">
-                                    此隧道包含旧版多节点配置。节点和原策略保持不变，当前操作层不再提供负载均衡修改。
-                                  </p>
-                                )}
-
-                                {/* 连接IP - 转发链节点 */}
-                                <Select
-                                  classNames={{
-                                    label: "text-xs",
-                                    value: "text-sm",
-                                  }}
-                                  description={
-                                    isMultiNodeGroup
-                                      ? "多节点跳不支持设置自定义连接IP，使用各节点默认IP"
-                                      : "按当前跳所选节点的共有IP进行选择，留空使用默认"
+                          {entryOptions.map((node) => (
+                            <SelectItem key={node.id} textValue={node.name}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span>{node.name}</span>
+                                <Chip
+                                  color={
+                                    node.status === 1 ? "success" : "default"
                                   }
-                                  isDisabled={
-                                    groupSelectedNodeIds.length === 0 ||
-                                    groupIpOptions.length === 0 ||
-                                    isMultiNodeGroup
-                                  }
-                                  label="连接IP"
-                                  placeholder={
-                                    isMultiNodeGroup
-                                      ? "多节点跳使用节点默认IP"
-                                      : groupSelectedNodeIds.length === 0
-                                        ? "请先选择节点"
-                                        : groupIpOptions.length > 0
-                                          ? "选择连接IP"
-                                          : "所选节点无共同可选IP"
-                                  }
-                                  selectedKeys={[
-                                    selectedGroupConnectIp || "__default__",
-                                  ]}
                                   size="sm"
-                                  variant="bordered"
-                                  onSelectionChange={(keys) => {
-                                    const selectedKey = Array.from(
-                                      keys,
-                                    )[0] as string;
-
-                                    updateChainConnectIp(
-                                      groupIndex,
-                                      selectedKey === "__default__"
-                                        ? ""
-                                        : selectedKey,
-                                    );
-                                  }}
+                                  variant="flat"
                                 >
-                                  <SelectItem key="__default__">
-                                    默认连接IP
-                                  </SelectItem>
-                                  {groupIpOptions.map((ip) => (
-                                    <SelectItem key={ip}>{ip}</SelectItem>
-                                  ))}
-                                </Select>
+                                  {node.status === 1 ? "在线" : "离线"}
+                                </Chip>
                               </div>
-                            );
-                          })}
-                        </div>
+                            </SelectItem>
+                          ))}
+                        </Select>
                       )}
 
-                      {getChainGroups().length === 0 && (
-                        <div className="text-center py-8 bg-default-50 dark:bg-default-100/50 rounded border border-dashed border-default-300">
-                          <p className="text-sm text-default-500">
-                            还没有添加转发链，点击上方&quot;添加一跳&quot;按钮开始添加
-                          </p>
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {/* 隧道转发时显示出口配置 */}
-                  {form.type === 2 && (
-                    <>
-                      <Divider />
-                      <h3 className="text-lg font-semibold">出口配置</h3>
-
-                      {(() => {
-                        const selectedOutNodeIds = (form.outNodeId || [])
-                          .filter((ct) => ct.nodeId !== -1)
-                          .map((ct) => ct.nodeId);
-                        const isMultiExit = isLegacyMultiNodeTunnelPath(
-                          form.outNodeId,
-                        );
-                        const commonOutIpOptions =
-                          getCommonIpOptions(selectedOutNodeIds);
-
-                        return (
-                          <>
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                              {/* 节点选择 - 移动端100%，桌面端50% */}
-                              <div className="col-span-1 md:col-span-2">
-                                <Select
-                                  classNames={{
-                                    label: "text-xs",
-                                    value: "text-sm",
-                                  }}
-                                  disabledKeys={[
-                                    ...nodes
-                                      .filter(
-                                        (node) =>
-                                          node.status !== 1 &&
-                                          !(
-                                            isEdit &&
-                                            (form.outNodeId || []).some(
-                                              (ct) =>
-                                                ct.nodeId === node.id &&
-                                                ct.nodeId !== -1,
-                                            )
-                                          ),
-                                      )
-                                      .map((node) => node.id.toString()),
-                                    ...form.inNodeId.map((ct) =>
-                                      ct.nodeId.toString(),
-                                    ),
-                                    ...getSelectedChainNodeIds().map((id) =>
-                                      id.toString(),
-                                    ),
-                                  ]}
-                                  dropdownPlacement="top"
-                                  errorMessage={errors.outNodeId}
-                                  isDisabled={isEdit && isMultiExit}
-                                  isInvalid={!!errors.outNodeId}
-                                  label="节点"
-                                  placeholder={
-                                    isMultiExit
-                                      ? "旧多出口配置保持不变"
-                                      : "请选择固定出口节点"
-                                  }
-                                  selectedKeys={
-                                    form.outNodeId
-                                      ? form.outNodeId
-                                          .filter((ct) => ct.nodeId !== -1)
-                                          .map((ct) => ct.nodeId.toString())
-                                      : []
-                                  }
-                                  selectionMode={
-                                    isMultiExit ? "multiple" : "single"
-                                  }
-                                  variant="bordered"
-                                  onSelectionChange={(keys) => {
-                                    if (isEdit && isMultiExit) return;
-                                    const selectedIds = toSelectedNodeIds(keys);
-
-                                    setForm((prev) => {
-                                      const currentOutNodes =
-                                        prev.outNodeId || [];
-                                      const protocol =
-                                        currentOutNodes[0]?.protocol ||
-                                        tunnelTransportFallback;
-                                      const strategy =
-                                        currentOutNodes[0]?.strategy ||
-                                        FIXED_TUNNEL_STRATEGY;
-                                      const realNodes = currentOutNodes.filter(
-                                        (ct) => ct.nodeId !== -1,
-                                      );
-
-                                      return {
-                                        ...prev,
-                                        outNodeId: mergeOrderedNodes(
-                                          realNodes,
-                                          selectedIds,
-                                          (nodeId) => ({
-                                            nodeId,
-                                            chainType: 3,
-                                            protocol,
-                                            strategy,
-                                          }),
-                                        ),
-                                      };
-                                    });
-                                  }}
-                                >
-                                  {nodes.map((node) => (
-                                    <SelectItem
-                                      key={node.id}
-                                      textValue={`${node.name}`}
-                                    >
-                                      <div className="flex items-center justify-between">
-                                        <span>{node.name}</span>
-                                        <div className="flex items-center gap-2">
-                                          <Chip
-                                            color={
-                                              node.status === 1
-                                                ? "success"
-                                                : "default"
-                                            }
-                                            size="sm"
-                                            variant="flat"
-                                          >
-                                            {node.status === 1
-                                              ? "在线"
-                                              : "离线"}
-                                          </Chip>
-                                          {form.inNodeId.some(
-                                            (ct) => ct.nodeId === node.id,
-                                          ) && (
-                                            <Chip
-                                              color="warning"
-                                              size="sm"
-                                              variant="flat"
-                                            >
-                                              已选为入口
-                                            </Chip>
-                                          )}
-                                          {getSelectedChainNodeIds().includes(
-                                            node.id,
-                                          ) && (
-                                            <Chip
-                                              color="primary"
-                                              size="sm"
-                                              variant="flat"
-                                            >
-                                              已选为转发链
-                                            </Chip>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </SelectItem>
-                                  ))}
-                                </Select>
+                      {/* 2. IX 中转节点（IX中转角色筛选） */}
+                      {form.type === 2 && (
+                        <>
+                          {ixOptions.length === 0 ? (
+                            <div className="rounded-xl border border-warning-200 bg-warning-50/70 p-3 text-xs text-warning-800 space-y-2">
+                              <div className="font-medium">
+                                暂无可选 IX 中转节点
                               </div>
-
-                              {/* 协议选择 - 25% */}
-                              <Select
-                                classNames={{
-                                  label: "text-xs",
-                                  value: "text-sm",
-                                }}
-                                errorMessage={errors.protocol}
-                                isInvalid={!!errors.protocol}
-                                label="隧道传输"
-                                placeholder="选择节点间传输"
-                                selectedKeys={[
-                                  (() => {
-                                    if (
-                                      !form.outNodeId ||
-                                      form.outNodeId.length === 0
-                                    )
-                                      return tunnelTransportFallback;
-
-                                    return (
-                                      form.outNodeId[0].protocol ||
-                                      tunnelTransportFallback
-                                    );
-                                  })(),
-                                ]}
-                                variant="bordered"
-                                onSelectionChange={(keys) => {
-                                  const selectedKey = Array.from(
-                                    keys,
-                                  )[0] as string;
-
-                                  if (selectedKey) {
-                                    setForm((prev) => {
-                                      const currentOutNodes =
-                                        prev.outNodeId || [];
-                                      const currentStrategy =
-                                        currentOutNodes[0]?.strategy ||
-                                        FIXED_TUNNEL_STRATEGY;
-
-                                      if (currentOutNodes.length === 0) {
-                                        // 如果还没有出口节点，创建一个占位节点保存设置
-                                        return {
-                                          ...prev,
-                                          outNodeId: [
-                                            {
-                                              nodeId: -1,
-                                              chainType: 3,
-                                              protocol: selectedKey,
-                                              strategy: currentStrategy,
-                                            },
-                                          ],
-                                        };
-                                      }
-
-                                      // 更新所有出口节点的协议
-                                      return {
-                                        ...prev,
-                                        outNodeId: currentOutNodes.map(
-                                          (ct) => ({
-                                            ...ct,
-                                            protocol: selectedKey,
-                                          }),
-                                        ),
-                                      };
-                                    });
-                                  }
+                              <div>
+                                请先前往「节点管理」将 IX 节点角色设置为「IX中转」。
+                              </div>
+                              <Button
+                                color="warning"
+                                size="sm"
+                                variant="flat"
+                                onPress={() => {
+                                  setModalOpen(false);
+                                  navigate("/node");
                                 }}
                               >
-                                <SelectItem key="tls">TLS</SelectItem>
-                                <SelectItem key="wss">WSS</SelectItem>
-                                <SelectItem key="tcp">TCP</SelectItem>
-                                <SelectItem key="mtls">MTLS</SelectItem>
-                                <SelectItem key="mwss">MWSS</SelectItem>
-                                <SelectItem key="mtcp">MTCP</SelectItem>
-                                <SelectItem key="kcp">KCP</SelectItem>
-                              </Select>
+                                前往节点管理设置角色
+                              </Button>
                             </div>
-
-                            {isEdit && isMultiExit && (
-                              <p className="mt-2 text-xs text-default-500">
-                                此隧道包含旧版多出口配置。出口和原策略保持不变，当前操作层不再提供负载均衡修改。
-                              </p>
-                            )}
-
-                            {/* 连接IP - 出口节点 */}
+                          ) : (
                             <Select
-                              classNames={{
-                                label: "text-xs",
-                                value: "text-sm",
-                              }}
-                              description={
-                                isMultiExit
-                                  ? "多出口隧道不支持设置自定义连接IP，使用各节点默认IP"
-                                  : "按出口节点共同可用IP选择，留空使用默认"
-                              }
-                              isDisabled={
-                                selectedOutNodeIds.length === 0 ||
-                                commonOutIpOptions.length === 0 ||
-                                isMultiExit
-                              }
-                              label="连接IP"
-                              placeholder={
-                                isMultiExit
-                                  ? "多出口隧道使用节点默认IP"
-                                  : selectedOutNodeIds.length === 0
-                                    ? "请先选择出口节点"
-                                    : commonOutIpOptions.length > 0
-                                      ? "选择连接IP"
-                                      : "所选节点无共同可选IP"
-                              }
-                              selectedKeys={[
-                                form.outNodeId && form.outNodeId.length > 0
-                                  ? form.outNodeId[0].connectIp || "__default__"
-                                  : "__default__",
+                              disabledKeys={[
+                                ...ixOptions
+                                  .filter(
+                                    (node) =>
+                                      node.status !== 1 &&
+                                      !(isEdit && node.id === selectedIxId),
+                                  )
+                                  .map((node) => node.id.toString()),
+                                ...(selectedEntryId
+                                  ? [String(selectedEntryId)]
+                                  : []),
                               ]}
-                              size="sm"
+                              errorMessage={errors.outNodeId}
+                              isDisabled={structureLocked || isLegacyMultiExit}
+                              isInvalid={!!errors.outNodeId}
+                              label="IX 中转节点"
+                              placeholder="请选择 IX 中转节点"
+                              selectedKeys={
+                                selectedIxId ? [String(selectedIxId)] : []
+                              }
+                              selectionMode="single"
                               variant="bordered"
                               onSelectionChange={(keys) => {
-                                const selectedKey = Array.from(
-                                  keys,
-                                )[0] as string;
-                                const value =
-                                  selectedKey === "__default__"
-                                    ? ""
-                                    : selectedKey;
-
-                                setForm((prev) => {
-                                  const currentOutNodes = prev.outNodeId || [];
-
-                                  if (currentOutNodes.length === 0) {
-                                    return {
-                                      ...prev,
-                                      outNodeId: [
-                                        {
-                                          nodeId: -1,
-                                          chainType: 3,
-                                          protocol: tunnelTransportFallback,
-                                          strategy: FIXED_TUNNEL_STRATEGY,
-                                          connectIp: value,
-                                        },
-                                      ],
-                                    };
-                                  }
-
-                                  return {
-                                    ...prev,
-                                    outNodeId: currentOutNodes.map((ct) => ({
-                                      ...ct,
-                                      connectIp: value,
-                                    })),
-                                  };
-                                });
-                              }}
-                            >
-                              <SelectItem key="__default__">
-                                默认连接IP
-                              </SelectItem>
-                              {commonOutIpOptions.map((ip) => (
-                                <SelectItem key={ip}>{ip}</SelectItem>
-                              ))}
-                            </Select>
-                          </>
-                        );
-                      })()}
-                    </>
-                  )}
-
-                  <Accordion className="px-0" variant="light">
-                    <AccordionItem
-                      key="advanced"
-                      aria-label="高级设置"
-                      className="border-b-0 [&_[data-slot=accordion-trigger]]:no-underline [&_[data-slot=accordion-trigger]]:hover:no-underline"
-                      title={
-                        <span className="text-small text-default-500 font-medium">
-                          高级设置
-                        </span>
-                      }
-                    >
-                      <div className="space-y-4 pb-2">
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <Select
-                            errorMessage={errors.flow}
-                            isInvalid={!!errors.flow}
-                            label="流量计算"
-                            placeholder="请选择流量计算方式"
-                            selectedKeys={[form.flow.toString()]}
-                            variant="bordered"
-                            onSelectionChange={(keys) => {
-                              const selectedKey = Array.from(keys)[0] as string;
-
-                              if (selectedKey) {
+                                if (structureLocked || isLegacyMultiExit) return;
+                                const nextIxId = Number(
+                                  Array.from(keys)[0] || 0,
+                                );
+                                // DX3FV-0191: 切换 IX 节点时自动重置默认连接 IPv4 并清空旧节点的固定端口
+                                const nextDefaultIp = nextIxId
+                                  ? getDefaultIXConnectIP(nextIxId)
+                                  : "";
+                                if (nextIxId !== selectedIxId) {
+                                  setIxPortInput("");
+                                }
                                 setForm((prev) => ({
                                   ...prev,
-                                  flow: parseInt(selectedKey),
+                                  outNodeId:
+                                    nextIxId > 0
+                                      ? [
+                                          {
+                                            nodeId: nextIxId,
+                                            chainType: 3,
+                                            protocol: "tcp",
+                                            strategy: FIXED_TUNNEL_STRATEGY,
+                                            connectIp: nextDefaultIp,
+                                          },
+                                        ]
+                                      : [],
                                 }));
-                              }
-                            }}
-                          >
-                            <SelectItem key="1">单向计算（仅上传）</SelectItem>
-                            <SelectItem key="2">
-                              双向计算（上传+下载）
-                            </SelectItem>
-                          </Select>
+                              }}
+                            >
+                              {ixOptions.map((node) => (
+                                <SelectItem key={node.id} textValue={node.name}>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span>{node.name}</span>
+                                    <Chip
+                                      color={
+                                        node.status === 1
+                                          ? "success"
+                                          : "default"
+                                      }
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      {node.status === 1 ? "在线" : "离线"}
+                                    </Chip>
+                                  </div>
+                                </SelectItem>
+                              ))}
+                            </Select>
+                          )}
 
+                          {/* 3. IX 默认连接 IPv4（自动获取；多 IP 时可切换） */}
+                          {selectedIxId > 0 && (
+                            ixIpv4Options.length > 1 ? (
+                              <Select
+                                description="已自动选择 IX 节点默认 IPv4，多 IP 节点可按需切换。"
+                                isDisabled={structureLocked}
+                                label="IX 连接 IP（IPv4）"
+                                selectedKeys={
+                                  currentConnectIp ? [currentConnectIp] : []
+                                }
+                                variant="bordered"
+                                onSelectionChange={(keys) => {
+                                  const nextIp = String(
+                                    Array.from(keys)[0] || "",
+                                  );
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    outNodeId: (prev.outNodeId || []).map(
+                                      (ct) => ({
+                                        ...ct,
+                                        connectIp: nextIp,
+                                      }),
+                                    ),
+                                  }));
+                                }}
+                              >
+                                {ixIpv4Options.map((ip) => (
+                                  <SelectItem key={ip}>{ip}</SelectItem>
+                                ))}
+                              </Select>
+                            ) : (
+                              <div className="rounded-xl border border-divider bg-content2/50 px-3.5 py-2.5 text-sm">
+                                <div className="text-xs text-default-500">
+                                  IX 默认连接地址（IPv4，自动获取）
+                                </div>
+                                <div
+                                  className="mt-0.5 font-mono font-medium text-foreground"
+                                  data-testid="tunnel-auto-ix-ip"
+                                >
+                                  {currentConnectIp || "未检测到 IPv4 地址"}
+                                </div>
+                              </div>
+                            )
+                          )}
+
+                          {/* 4. IX 固定端口（可手填或留空自动分配） */}
                           <Input
-                            errorMessage={errors.trafficRatio}
-                            isInvalid={!!errors.trafficRatio}
-                            label="流量倍率"
-                            max={100}
-                            min={0.01}
-                            placeholder="例如：0.5 或 1 或 2"
-                            step="any"
-                            type="number"
-                            value={form.trafficRatio.toString()}
-                            variant="bordered"
-                            onChange={(e) =>
-                              setForm((prev) => ({
-                                ...prev,
-                                trafficRatio: parseFloat(e.target.value) || 0,
-                              }))
-                            }
-                          />
-                        </div>
-
-                        <Textarea
-                          description="入口IP由系统自动从入口节点采集，无需手动填写。支持多个IP，每行一个地址，留空则使用入口节点IP"
-                          errorMessage={errors.inIp}
-                          isInvalid={!!errors.inIp}
-                          label="入口IP"
-                          maxRows={5}
-                          minRows={3}
-                          placeholder="一行一个IP地址或域名，例如:&#10;192.168.1.100&#10;example.com"
-                          value={form.inIp}
-                          variant="bordered"
-                          onChange={(e) =>
-                            setForm((prev) => ({
-                              ...prev,
-                              inIp: e.target.value,
-                            }))
-                          }
-                        />
-
-                        {form.type === 2 && (
-                          <Alert
-                            color={form.ipPreference === "v6" ? "warning" : "primary"}
                             description={
-                              form.ipPreference === "v6"
-                                ? "这是历史 IPv6 隧道配置，仅保留原值兼容；新建和修改连接地址均使用 IPv4。"
-                                : "当前为 IPv4-only 模式，隧道连接固定使用 IPv4 地址。"
+                              selectedIxNode?.port
+                                ? `允许端口范围：${selectedIxNode.port}；留空将自动分配并跳过已占用与保留端口。多个业务将共享此 IX 固定端口。`
+                                : "留空将自动从 IX 节点可用端口分配；多个业务将共享此固定端口。"
                             }
-                            title={
-                              form.ipPreference === "v6"
-                                ? "历史隧道连接地址：IPv6"
-                                : "隧道连接地址：IPv4"
-                            }
-                            variant="flat"
-                          />
-                        )}
-
-                        <div>
-                          <div className="text-sm font-medium">
-                            质量检测目标
-                          </div>
-                          <p className="text-xs text-default-500 mt-0.5">
-                            用于实时隧道质量检测和诊断，留空使用
-                            www.bing.com:443
-                          </p>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-[1fr_140px] gap-3">
-                          <Input
-                            errorMessage={errors.probeTargetHost}
-                            isInvalid={!!errors.probeTargetHost}
-                            label="Host"
-                            placeholder="www.bing.com 或 192.0.2.10"
-                            value={form.probeTargetHost || ""}
-                            variant="bordered"
-                            onChange={(e) =>
-                              setForm((prev) => ({
-                                ...prev,
-                                probeTargetHost: e.target.value,
-                              }))
-                            }
-                          />
-                          <Input
-                            errorMessage={errors.probeTargetPort}
-                            isInvalid={!!errors.probeTargetPort}
-                            label="Port"
-                            max={65535}
-                            min={1}
-                            placeholder="443"
+                            errorMessage={errors.ixPort}
+                            isDisabled={structureLocked}
+                            isInvalid={!!errors.ixPort}
+                            label="IX 固定端口"
+                            placeholder="留空自动分配（推荐），例如 38052"
                             type="number"
-                            value={
-                              form.probeTargetPort
-                                ? String(form.probeTargetPort)
-                                : ""
-                            }
+                            value={ixPortInput}
                             variant="bordered"
-                            onChange={(e) =>
-                              setForm((prev) => ({
-                                ...prev,
-                                probeTargetPort: e.target.value
-                                  ? Number(e.target.value)
-                                  : 0,
-                              }))
-                            }
+                            onChange={(e) => setIxPortInput(e.target.value)}
                           />
-                        </div>
-                      </div>
-                    </AccordionItem>
-                  </Accordion>
-                </div>
+
+                          {/* 5. 隧道传输协议（个人模式固定非 TLS TCP 只读说明） */}
+                          <div className="rounded-xl border border-primary-200/60 bg-primary-50/40 px-3.5 py-2.5 text-xs text-primary-800 dark:border-primary-800/40 dark:bg-primary-900/20 dark:text-primary-200">
+                            <span className="font-medium">
+                              隧道传输协议：
+                              {(
+                                form.outNodeId?.[0]?.protocol ||
+                                tunnelTransportFallback
+                              ).toUpperCase()}
+                            </span>
+                            <span className="ml-2 text-default-600 dark:text-default-400">
+                              非 TLS 认证中继（IPv4，符合广州前置合规策略）
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </ModalBody>
               <ModalFooter>
                 <Button variant="light" onPress={onClose}>
@@ -3249,133 +2604,30 @@ export default function TunnelPage() {
                 {deletePreviewLoading ? (
                   <div className="flex items-center gap-3 rounded-xl border border-divider bg-content2/40 px-3 py-5 text-sm text-default-600 sm:px-4 sm:py-6">
                     <Spinner size="sm" />
-                    正在检查是否有规则正在使用该隧道...
+                    正在检查是否有关联分组或业务...
                   </div>
-                ) : deleteHasForwardDependencies ? (
-                  <>
+                ) : deleteBlockedByDeps ? (
+                  <div className="space-y-3" data-testid="tunnel-delete-blocked">
                     <Alert
-                      color="warning"
-                      description={`隧道 \"${tunnelDeletePreview?.tunnelName || tunnelToDelete?.name || ""}\" 当前被 ${deletePreviewForwardCount} 条规则使用。删除前需要先处理这些规则。`}
-                      title="发现关联规则"
+                      color="danger"
+                      description={`隧道「${tunnelDeletePreview?.tunnelName || tunnelToDelete?.name || ""}」当前仍被 ${deletePreviewGroupCount} 个业务分组${deletePreviewGroupNames.length > 0 ? `（${deletePreviewGroupNames.join("、")}）` : ""}、${deletePreviewForwardCount} 条业务关联。请先删除关联业务并在「隧道转发」删除对应分组，再删除此真实隧道。`}
+                      title="已阻止删除：存在关联依赖"
                       variant="flat"
                     />
-
-                    {(tunnelDeletePreview?.sampleForwards?.length ?? 0) > 0 ? (
-                      <div className="space-y-3 rounded-xl border border-divider bg-content2/40 p-3 sm:p-4">
-                        <div className="flex items-center justify-between gap-3">
-                          <h3 className="text-sm font-semibold text-foreground">
-                            关联规则预览
-                          </h3>
-                          <span className="text-xs text-default-500">
-                            前{" "}
-                            {tunnelDeletePreview?.sampleForwards?.length ?? 0}{" "}
-                            条
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {tunnelDeletePreview?.sampleForwards?.map(
-                            (forward) => (
-                              <div
-                                key={forward.id}
-                                className="rounded-lg border border-divider/70 bg-background/80 px-2.5 py-2 sm:px-3"
-                              >
-                                <div className="flex items-center justify-between gap-3">
-                                  <span className="truncate text-sm font-medium text-foreground">
-                                    {forward.name}
-                                  </span>
-                                  <span className="shrink-0 font-mono text-xs text-default-500">
-                                    :{forward.inPort || 0}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs text-default-500">
-                                  用户：
-                                  {forward.userName || `#${forward.userId}`}
-                                </p>
-                              </div>
-                            ),
-                          )}
-                        </div>
-                        {deletePreviewForwardCount >
-                        (tunnelDeletePreview?.sampleForwards?.length ?? 0) ? (
-                          <p className="text-xs text-default-500">
-                            还有{" "}
-                            {deletePreviewForwardCount -
-                              (tunnelDeletePreview?.sampleForwards?.length ??
-                                0)}{" "}
-                            条规则未展开显示。
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    <RadioGroup
-                      label="处理方式"
-                      value={deleteAction}
-                      onValueChange={(value) => {
-                        const nextAction = value as TunnelDeleteAction;
-
-                        setDeleteAction(nextAction);
-                        if (nextAction !== "replace") {
-                          setDeleteTargetTunnelId(null);
-
-                          return;
-                        }
-
-                        setDeleteTargetTunnelId(
-                          deleteReplacementTunnels[0]?.id ?? null,
-                        );
-                      }}
-                    >
-                      <Radio value="replace">
-                        保留规则，迁移到其他隧道
-                        {deleteReplaceUnavailable
-                          ? "（当前无可用目标）"
-                          : "（推荐）"}
-                      </Radio>
-                      <Radio value="delete_forwards">
-                        直接删除这些关联规则
-                      </Radio>
-                    </RadioGroup>
-
-                    {deleteReplaceUnavailable ? (
-                      <Alert
-                        color="warning"
-                        description="当前没有其他启用中的隧道可用于承接这些规则，只能删除关联规则后再删除该隧道。"
+                    <div className="flex justify-end">
+                      <Button
+                        color="primary"
+                        size="sm"
                         variant="flat"
-                      />
-                    ) : null}
-
-                    {deleteAction === "replace" && !deleteReplaceUnavailable ? (
-                      <div className="space-y-2">
-                        <Select
-                          label="目标隧道"
-                          placeholder="请选择目标隧道"
-                          selectedKeys={
-                            deleteTargetTunnelId
-                              ? [String(deleteTargetTunnelId)]
-                              : []
-                          }
-                          variant="bordered"
-                          onSelectionChange={(keys) => {
-                            const selected = Array.from(keys)[0];
-
-                            setDeleteTargetTunnelId(
-                              selected ? Number(selected) : null,
-                            );
-                          }}
-                        >
-                          {deleteReplacementTunnels.map((tunnel) => (
-                            <SelectItem key={String(tunnel.id)}>
-                              {tunnel.name}
-                            </SelectItem>
-                          ))}
-                        </Select>
-                        <p className="text-xs text-default-500">
-                          关联规则会迁移到这里，当前要删除的隧道不会出现在可选项里。
-                        </p>
-                      </div>
-                    ) : null}
-                  </>
+                        onPress={() => {
+                          setDeleteModalOpen(false);
+                          navigate("/forward");
+                        }}
+                      >
+                        前往隧道转发处理关联
+                      </Button>
+                    </div>
+                  </div>
                 ) : (
                   <Alert
                     color="warning"
@@ -3393,9 +2645,8 @@ export default function TunnelPage() {
                   color="danger"
                   isDisabled={
                     deletePreviewLoading ||
-                    (deleteHasForwardDependencies &&
-                      deleteAction === "replace" &&
-                      (!deleteTargetTunnelId || deleteReplaceUnavailable))
+                    deleteLoading ||
+                    deleteBlockedByDeps
                   }
                   isLoading={deleteLoading}
                   onPress={confirmDelete}
@@ -3407,6 +2658,24 @@ export default function TunnelPage() {
           )}
         </ModalContent>
       </Modal>
+
+      <LinkLatencyModal
+        error={latencyError}
+        isOpen={latencyModalOpen}
+        latencyNote={latencyNote}
+        loading={latencyLoading}
+        results={latencyResults}
+        tunnelName={latencyTunnel?.name || ""}
+        onClose={() => setLatencyModalOpen(false)}
+        onRetest={() => { if (latencyTunnel) void handleOpenLatencyTest(latencyTunnel); }}
+      />
+      <SpeedtestModal
+        initialSourceNodeId={speedtestPair?.src}
+        initialTargetNodeId={speedtestPair?.dst}
+        isOpen={speedtestPair !== null}
+        title={speedtestPair ? `链路测速：${speedtestPair.name}` : "链路测速"}
+        onClose={() => setSpeedtestPair(null)}
+      />
 
       {/* 诊断结果模态框 */}
       <Modal

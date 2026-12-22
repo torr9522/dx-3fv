@@ -10,12 +10,18 @@ import (
 )
 
 // GlobalTrafficManager 全局流量管理器（所有服务共享）
+const outboxErrorLogThrottleInterval = 60 * time.Second
+
 type GlobalTrafficManager struct {
-	mu             sync.RWMutex
-	serviceTraffic map[string]*ServiceTraffic // key: 服务名, value: 流量数据
-	ctx            context.Context
-	cancel         context.CancelFunc
-	reportTicker   *time.Ticker
+	mu                     sync.RWMutex
+	serviceTraffic         map[string]*ServiceTraffic
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	reportTicker           *time.Ticker
+	errLogMu               sync.Mutex
+	lastOutboxErrAt        time.Time
+	suppressedOutboxErrors int
+	inOutboxErrorState     bool
 }
 
 // ServiceTraffic 单个服务的流量累积
@@ -49,10 +55,22 @@ func GetGlobalTrafficManager() *GlobalTrafficManager {
 
 // AddTraffic 添加流量到指定服务（由各服务调用）
 func (m *GlobalTrafficManager) AddTraffic(serviceName string, upBytes, downBytes int64) {
-	if upBytes == 0 && downBytes == 0 {
+	m.addTraffic(serviceName, upBytes, downBytes, false)
+}
+
+// AddClosingTraffic flushes final buffered bytes from a service being closed or
+// replaced (e.g. UpdateService on Panel reconnect) even if the service has already
+// been unregistered from ServiceRegistry. removeReportedStaleServices cleans up
+// the map entry once the outbox batch is acknowledged.
+func (m *GlobalTrafficManager) AddClosingTraffic(serviceName string, upBytes, downBytes int64) {
+	m.addTraffic(serviceName, upBytes, downBytes, true)
+}
+
+func (m *GlobalTrafficManager) addTraffic(serviceName string, upBytes, downBytes int64, allowUnregistered bool) {
+	if m == nil || (upBytes == 0 && downBytes == 0) {
 		return
 	}
-	if !registry.ServiceRegistry().IsRegistered(serviceName) {
+	if !allowUnregistered && !registry.ServiceRegistry().IsRegistered(serviceName) {
 		return
 	}
 
@@ -136,17 +154,34 @@ func (m *GlobalTrafficManager) startReporting() {
 }
 
 // collectAndReport 收集所有服务流量并合并上报
+const maxOutboxDrainPerTick = 20
+
+func (m *GlobalTrafficManager) drainPendingOutbox() (bool, error) {
+	for drained := 0; drained < maxOutboxDrainPerTick; drained++ {
+		pending, err := loadTrafficOutbox()
+		if err != nil {
+			return false, err
+		}
+		if pending == nil {
+			return true, nil
+		}
+		if !m.sendOutbox(pending) {
+			return false, nil
+		}
+		m.removeReportedStaleServices(pending.Items)
+	}
+	remaining, err := loadTrafficOutbox()
+	if err != nil {
+		return false, err
+	}
+	return remaining == nil, nil
+}
+
 func (m *GlobalTrafficManager) collectAndReport() {
-	pending, err := loadTrafficOutbox()
+	queueClear, err := m.drainPendingOutbox()
 	if err != nil {
 		fmt.Printf("❌ 读取流量 outbox 失败: %v\n", err)
 		return
-	}
-	hadPending := pending != nil
-	if pending != nil {
-		if m.sendOutbox(pending) {
-			m.removeReportedStaleServices(pending.Items)
-		}
 	}
 
 	m.mu.Lock()
@@ -195,7 +230,7 @@ func (m *GlobalTrafficManager) collectAndReport() {
 		return
 	}
 	if outbox != nil {
-		if !hadPending && m.sendOutbox(outbox) {
+		if queueClear && m.sendOutbox(outbox) {
 			m.removeReportedStaleServices(reportItems)
 		}
 		return
@@ -216,6 +251,44 @@ func (m *GlobalTrafficManager) collectAndReport() {
 	m.removeReportedStaleServices(reportItems)
 }
 
+func (m *GlobalTrafficManager) logOutboxUploadFailure(err error) {
+	if err == nil {
+		return
+	}
+	now := time.Now()
+	m.errLogMu.Lock()
+	defer m.errLogMu.Unlock()
+	if !m.inOutboxErrorState || isVerboseTrafficLogEnabled() || now.Sub(m.lastOutboxErrAt) >= outboxErrorLogThrottleInterval {
+		suppressed := m.suppressedOutboxErrors
+		m.suppressedOutboxErrors = 0
+		m.lastOutboxErrAt = now
+		m.inOutboxErrorState = true
+		if suppressed > 0 {
+			fmt.Printf("❌ 全局流量 outbox 上报失败 (已聚合抑制 %d 次重复错误): %s\n", suppressed, sanitizeReportError(err))
+		} else {
+			fmt.Printf("❌ 全局流量 outbox 上报失败: %s\n", sanitizeReportError(err))
+		}
+		return
+	}
+	m.suppressedOutboxErrors++
+}
+
+func (m *GlobalTrafficManager) logOutboxUploadRecovered() {
+	m.errLogMu.Lock()
+	defer m.errLogMu.Unlock()
+	if !m.inOutboxErrorState {
+		return
+	}
+	suppressed := m.suppressedOutboxErrors
+	m.suppressedOutboxErrors = 0
+	m.inOutboxErrorState = false
+	if suppressed > 0 {
+		fmt.Printf("✅ 全局流量 outbox 上报已恢复 (断线期间共聚合抑制 %d 次重复失败日志)\n", suppressed)
+	} else {
+		fmt.Printf("✅ 全局流量 outbox 上报已恢复\n")
+	}
+}
+
 func (m *GlobalTrafficManager) sendOutbox(outbox *trafficOutbox) bool {
 	if m == nil || outbox == nil || len(outbox.Items) == 0 {
 		return false
@@ -223,10 +296,11 @@ func (m *GlobalTrafficManager) sendOutbox(outbox *trafficOutbox) bool {
 	success, err := sendBatchTrafficReport(m.ctx, outbox.ReportID, outbox.CreatedTime, outbox.Items)
 	if err != nil || !success {
 		if err != nil {
-			fmt.Printf("❌ 全局流量 outbox 上报失败: %v\n", err)
+			m.logOutboxUploadFailure(err)
 		}
 		return false
 	}
+	m.logOutboxUploadRecovered()
 	if err := removeTrafficOutbox(outbox.ReportID); err != nil {
 		fmt.Printf("❌ 删除已确认流量 outbox 失败: %v\n", err)
 		return false
@@ -266,10 +340,49 @@ func (m *GlobalTrafficManager) removeReportedStaleServices(items []TrafficReport
 	}
 }
 
+// FlushPendingToOutbox persists any buffered in-memory traffic into the disk
+// outbox so a graceful agent stop/restart never drops the last <5s of traffic.
+func (m *GlobalTrafficManager) FlushPendingToOutbox() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	reportItems := make([]TrafficReportItem, 0, len(m.serviceTraffic))
+	for name, traffic := range m.serviceTraffic {
+		traffic.mu.Lock()
+		up := traffic.UpBytes
+		down := traffic.DownBytes
+		if up > 0 || down > 0 {
+			traffic.UpBytes = 0
+			traffic.DownBytes = 0
+		}
+		traffic.mu.Unlock()
+		if up > 0 || down > 0 {
+			reportItems = append(reportItems, TrafficReportItem{
+				N: name,
+				U: up,
+				D: down,
+			})
+		}
+	}
+	m.mu.Unlock()
+	if len(reportItems) == 0 {
+		return nil
+	}
+	if _, err := newTrafficOutbox(reportItems); err != nil {
+		m.restoreReportItems(reportItems)
+		return err
+	}
+	return nil
+}
+
 // Stop 停止全局流量管理器
 func (m *GlobalTrafficManager) Stop() {
 	if m.reportTicker != nil {
 		m.reportTicker.Stop()
+	}
+	if err := m.FlushPendingToOutbox(); err != nil {
+		fmt.Printf("❌ 停止前持久化剩余流量 outbox 失败: %v\n", err)
 	}
 	if m.cancel != nil {
 		m.cancel()

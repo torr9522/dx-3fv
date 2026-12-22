@@ -5,8 +5,23 @@ import (
 	"net"
 	"os/exec"
 	"strconv"
+	"sync"
 	"time"
 )
+
+var (
+	tcpkillOnce sync.Once
+	tcpkillPath string
+)
+
+func resolveTCPKillPath() string {
+	tcpkillOnce.Do(func() {
+		if p, err := exec.LookPath("tcpkill"); err == nil {
+			tcpkillPath = p
+		}
+	})
+	return tcpkillPath
+}
 
 func ForceClosePortConnections(addr string) (err error) {
 	defer func() {
@@ -17,25 +32,28 @@ func ForceClosePortConnections(addr string) (err error) {
 	}()
 
 	if addr == "" {
-		fmt.Println("⚠️ 地址为空")
 		return nil
 	}
 
 	_, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		fmt.Printf("⚠️ 地址解析失败: %v\n", err)
 		return nil
 	}
 
 	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		fmt.Printf("⚠️ 端口非法: %v\n", err)
+	if err != nil || port <= 0 {
 		return nil
 	}
 
-	cmd := exec.Command("tcpkill", "-i", "any", "port", fmt.Sprintf("%d", port))
+	binPath := resolveTCPKillPath()
+	if binPath == "" {
+		// Minimal Linux/IX hosts normally do not install dsniff/tcpkill.
+		// Listeners are already closed directly by GOST; avoid log spam.
+		return nil
+	}
+
+	cmd := exec.Command(binPath, "-i", "any", "port", fmt.Sprintf("%d", port))
 	if err := cmd.Start(); err != nil {
-		fmt.Printf("⚠️ 启动 tcpkill 失败: %v\n", err)
 		return nil
 	}
 
@@ -45,14 +63,20 @@ func ForceClosePortConnections(addr string) (err error) {
 				fmt.Printf("⚠️ tcpkill goroutine panic recovered: %v\n", r)
 			}
 		}()
-		time.Sleep(2 * time.Second)
-		if cmd.Process != nil {
-			if err := cmd.Process.Kill(); err != nil {
-				fmt.Printf("⚠️ 终止 tcpkill 失败: %v\n", err)
+		done := make(chan error, 1)
+		go func() {
+			done <- cmd.Wait()
+		}()
+		select {
+		case <-done:
+			return
+		case <-time.After(2 * time.Second):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
 			}
+			<-done
 		}
 	}()
 
-	fmt.Printf("✅ 正在断开端口 %d 上的所有连接...\n", port)
 	return nil
 }

@@ -66,8 +66,8 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
       ),
     },
     {
-      path: "/tunnel",
-      label: "隧道",
+      path: "/links",
+      label: "链路管理",
       icon: (
         <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
           <path
@@ -80,8 +80,8 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
       adminOnly: true,
     },
     {
-      path: "/node",
-      label: "节点",
+      path: "/hosts",
+      label: "主机管理",
       icon: (
         <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
           <path
@@ -94,17 +94,14 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
       adminOnly: true,
     },
     {
-      path: "/monitor",
-      label: "监控",
+      path: "/business-monitor",
+      label: "业务监控",
       icon: (
-        <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-          <path
-            clipRule="evenodd"
-            d="M3 3a1 1 0 000 2v11a1 1 0 001 1h13a1 1 0 100-2H5V5a1 1 0 00-1-1H3zm13.707 4.293a1 1 0 00-1.414 0L12 10.586 10.707 9.293a1 1 0 00-1.414 0L7 11.586l-1.293-1.293a1 1 0 10-1.414 1.414l2 2a1 1 0 001.414 0L10 11.414l1.293 1.293a1 1 0 001.414 0l3-3a1 1 0 000-1.414z"
-            fillRule="evenodd"
-          />
+        <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
+      adminOnly: true,
     },
     {
       path: "/profile",
@@ -250,8 +247,16 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
       {/* 主内容区域 */}
       <main className="flex-1">{children}</main>
 
-      {/* 用于给固定 Tabbar 腾出空间的占位元素 */}
-      <div aria-hidden className="h-[calc(4rem+var(--safe-area-bottom))]" />
+      {/* 用于给固定 Tabbar 及展开的转发子菜单腾出空间的占位元素 */}
+      <div
+        aria-hidden
+        data-testid="h5-bottom-spacer"
+        className={
+          forwardNavigationExpanded
+            ? "h-[calc(9.5rem+var(--safe-area-bottom))] flex-shrink-0"
+            : "h-[calc(4.5rem+var(--safe-area-bottom))] flex-shrink-0"
+        }
+      />
 
       {/* 底部Tabbar */}
       {forwardNavigationExpanded && (
@@ -280,7 +285,7 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
           </div>
         </nav>
       )}
-      <nav className="bg-white/20 dark:bg-zinc-900/20 backdrop-blur-2xl border-t border-white/80 dark:border-white/10 h-[calc(4rem+var(--safe-area-bottom))] flex-shrink-0 flex items-center justify-around px-2 fixed bottom-0 left-0 right-0 z-30">
+      <nav className="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl border-t border-gray-200/80 dark:border-white/10 h-[calc(4rem+var(--safe-area-bottom))] flex-shrink-0 flex items-center justify-around px-2 fixed bottom-0 left-0 right-0 z-30">
         {filteredTabItems.map((item) => {
           const isActive =
             location.pathname === item.path ||

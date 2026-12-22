@@ -32,6 +32,8 @@ type tunnelDeleteForwardPreviewItem struct {
 type tunnelDeletePreviewData struct {
 	TunnelID       int64                            `json:"tunnelId"`
 	TunnelName     string                           `json:"tunnelName"`
+	GroupCount     int                              `json:"groupCount"`
+	GroupNames     []string                         `json:"groupNames,omitempty"`
 	ForwardCount   int                              `json:"forwardCount"`
 	SampleForwards []tunnelDeleteForwardPreviewItem `json:"sampleForwards"`
 }
@@ -163,7 +165,7 @@ func (h *Handler) tunnelDeleteWithForwards(w http.ResponseWriter, r *http.Reques
 			response.WriteJSON(w, response.ErrDefault("目标隧道不能为空"))
 			return
 		}
-		if strings.Contains(err.Error(), "目标隧道不能与当前隧道相同") || strings.Contains(err.Error(), "目标隧道不存在") || strings.Contains(err.Error(), "目标隧道已禁用") || strings.Contains(err.Error(), "隧道不存在") {
+		if strings.Contains(err.Error(), "关联") || strings.Contains(err.Error(), "目标隧道不能与当前隧道相同") || strings.Contains(err.Error(), "目标隧道不存在") || strings.Contains(err.Error(), "目标隧道已禁用") || strings.Contains(err.Error(), "隧道不存在") {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
@@ -295,9 +297,15 @@ func (h *Handler) buildTunnelDeletePreview(tunnelID int64) (*tunnelDeletePreview
 		})
 	}
 
+	groupCount, _, groupNames, err := h.repo.CountTunnelDependencies(tunnelID)
+	if err != nil {
+		return nil, err
+	}
 	return &tunnelDeletePreviewData{
 		TunnelID:       tunnelID,
 		TunnelName:     tunnelName,
+		GroupCount:     int(groupCount),
+		GroupNames:     groupNames,
 		ForwardCount:   len(forwards),
 		SampleForwards: samples,
 	}, nil
@@ -379,6 +387,11 @@ func (h *Handler) processTunnelDeleteWithForwards(tunnelID int64, action string,
 	}
 
 	result := tunnelDeleteWithForwardsResult{ForwardCount: preview.ForwardCount}
+	if preview.GroupCount > 0 {
+		return tunnelDeleteWithForwardsResult{}, nil, errors.New(
+			formatTunnelDependencyBlockMessage(int64(preview.GroupCount), int64(preview.ForwardCount), preview.GroupNames, "delete"),
+		)
+	}
 	if preview.ForwardCount == 0 {
 		if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
 			return tunnelDeleteWithForwardsResult{}, nil, err

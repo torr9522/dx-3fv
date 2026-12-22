@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"io"
 	"net/http"
 	"regexp"
@@ -24,7 +25,7 @@ const (
 	githubRepo     = "torr9522/dx-3fv"
 	githubAPIBase  = "https://api.github.com"
 	githubHTMLBase = "https://github.com"
-	upgradeTimeout = 5 * time.Minute
+	upgradeTimeout = 8 * time.Minute
 	batchWorkers   = 5
 
 	releaseChannelStable = "stable"
@@ -91,7 +92,7 @@ func (h *Handler) getGithubProxyConfig() (enabled bool, proxyURL string) {
 	}
 
 	if enabledCfg, err := h.repo.GetConfigByName("github_proxy_enabled"); err == nil && enabledCfg != nil {
-		enabled = enabledCfg.Value != "false"
+		enabled = strings.EqualFold(strings.TrimSpace(enabledCfg.Value), "true")
 	}
 
 	if urlCfg, err := h.repo.GetConfigByName("github_proxy_url"); err == nil && urlCfg != nil && urlCfg.Value != "" {
@@ -147,23 +148,16 @@ func resolveLatestReleaseByChannel(channel string) (string, error) {
 		return "", err
 	}
 
-	for _, r := range releases {
-		if r.Draft {
-			continue
-		}
-		tag := strings.TrimSpace(r.TagName)
-		if tag == "" {
-			continue
-		}
-		if releaseChannelFromTag(tag) == normalizedChannel {
-			return tag, nil
-		}
+	filtered := filterGitHubReleasesForChannel(releases, normalizedChannel)
+	if len(filtered) > 0 {
+		return strings.TrimSpace(filtered[0].TagName), nil
 	}
 
 	return "", fmt.Errorf("未找到%s版本号", releaseChannelLabel(normalizedChannel))
 }
 
 func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(upgradeTimeout + 2*time.Minute))
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -183,23 +177,38 @@ func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channel := normalizeReleaseChannel(req.Channel)
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
-		var err error
-		version, err = resolveLatestReleaseByChannel(channel)
+		releases, err := h.fetchAgentGitHubReleases(50)
 		if err != nil {
-			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
+			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新正式版失败: %v", err)))
 			return
 		}
+		formal := filterGitHubReleasesForChannel(releases, releaseChannelStable)
+		if len(formal) == 0 {
+			response.WriteJSON(w, response.Err(-2, "未找到可用的正式发布版本"))
+			return
+		}
+		version = strings.TrimSpace(formal[0].TagName)
 	}
 
-	downloadURL := h.buildGithubDownloadURL(version, "gost-{ARCH}")
-	checksumURL := h.buildGithubDownloadURL(version, "gost-{ARCH}.sha256")
+	if !h.acquireNodeUpgradeLock(req.ID, version) {
+		response.WriteJSON(w, response.ErrDefault("该节点正在升级中，请勿重复操作"))
+		return
+	}
+	defer h.releaseNodeUpgradeLock(req.ID)
 
+	pkgMeta, err := h.ensureAgentPackagePrepared(version)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("准备升级包失败: %v", err)))
+		return
+	}
+
+	downloadURL, checksumURL := h.buildSignedAgentUpgradeURLs(r, req.ID, pkgMeta.Version)
 	result, err := h.wsServer.SendCommand(req.ID, "UpgradeAgent", map[string]interface{}{
 		"downloadUrl": downloadURL,
 		"checksumUrl": checksumURL,
+		"version":     pkgMeta.Version,
 	}, upgradeTimeout)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("升级失败: %v", err)))
@@ -208,7 +217,10 @@ func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 	h.markNodePendingUpgradeRedeploy(req.ID)
 
 	response.WriteJSON(w, response.OK(map[string]interface{}{
-		"version": version,
+		"version": pkgMeta.Version,
+		"arch":    pkgMeta.Arch,
+		"source":  pkgMeta.Source,
+		"sha256":  pkgMeta.SHA256,
 		"message": result.Message,
 	}))
 }
@@ -222,6 +234,7 @@ func resolveLatestReleaseAPI() (string, error) {
 }
 
 func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(upgradeTimeout + 4*time.Minute))
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -241,19 +254,26 @@ func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channel := normalizeReleaseChannel(req.Channel)
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
-		var err error
-		version, err = resolveLatestReleaseByChannel(channel)
+		releases, err := h.fetchAgentGitHubReleases(50)
 		if err != nil {
-			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
+			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新正式版失败: %v", err)))
 			return
 		}
+		formal := filterGitHubReleasesForChannel(releases, releaseChannelStable)
+		if len(formal) == 0 {
+			response.WriteJSON(w, response.Err(-2, "未找到可用的正式发布版本"))
+			return
+		}
+		version = strings.TrimSpace(formal[0].TagName)
 	}
 
-	downloadURL := h.buildGithubDownloadURL(version, "gost-{ARCH}")
-	checksumURL := h.buildGithubDownloadURL(version, "gost-{ARCH}.sha256")
+	pkgMeta, err := h.ensureAgentPackagePrepared(version)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("准备升级包失败: %v", err)))
+		return
+	}
 
 	type upgradeResult struct {
 		ID      int64  `json:"id"`
@@ -272,9 +292,17 @@ func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
+			if !h.acquireNodeUpgradeLock(nodeID, pkgMeta.Version) {
+				results[index] = upgradeResult{ID: nodeID, Success: false, Message: "该节点正在升级中，请勿重复操作"}
+				return
+			}
+			defer h.releaseNodeUpgradeLock(nodeID)
+
+			downloadURL, checksumURL := h.buildSignedAgentUpgradeURLs(r, nodeID, pkgMeta.Version)
 			result, err := h.wsServer.SendCommand(nodeID, "UpgradeAgent", map[string]interface{}{
 				"downloadUrl": downloadURL,
 				"checksumUrl": checksumURL,
+				"version":     pkgMeta.Version,
 			}, upgradeTimeout)
 			if err != nil {
 				results[index] = upgradeResult{ID: nodeID, Success: false, Message: err.Error()}
@@ -308,7 +336,7 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 
 	channel := normalizeReleaseChannel(req.Channel)
 
-	releases, err := fetchGitHubReleases(50)
+	releases, err := h.fetchAgentGitHubReleases(50)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取版本列表失败: %v", err)))
 		return
@@ -322,25 +350,16 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 		Channel     string `json:"channel"`
 	}
 
-	items := make([]releaseItem, 0, len(releases))
-	for _, r := range releases {
-		if r.Draft {
-			continue
-		}
+	filtered := filterGitHubReleasesForChannel(releases, channel)
+	items := make([]releaseItem, 0, len(filtered))
+	for _, r := range filtered {
 		tag := strings.TrimSpace(r.TagName)
-		if tag == "" {
-			continue
-		}
-		itemChannel := releaseChannelFromTag(tag)
-		if itemChannel != channel {
-			continue
-		}
 		items = append(items, releaseItem{
 			Version:     tag,
 			Name:        r.Name,
 			PublishedAt: r.PublishedAt,
-			Prerelease:  itemChannel == releaseChannelDev,
-			Channel:     itemChannel,
+			Prerelease:  channel == releaseChannelDev || r.Prerelease,
+			Channel:     channel,
 		})
 	}
 
@@ -416,25 +435,58 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 		fmt.Printf("reconnect obsolete tunnel cleanup remains pending: %v\n", err)
 	}
 	h.reconcileSharedNodeRuntime(nodeID)
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.recordNodeRuntimeReconcileState(nodeID, false)
+	if ok, reason := h.redeployLocalNodeRuntimeWithReason(nodeID); !ok {
+		h.recordNodeRuntimeReconcileOutcome(nodeID, false, reason)
 		h.scheduleNodeLocalRuntimeRetry(nodeID)
 	} else {
-		h.recordNodeRuntimeReconcileState(nodeID, true)
+		h.recordNodeRuntimeReconcileOutcome(nodeID, true, "")
 		h.clearNodeLocalRuntimeRetry(nodeID)
 		h.probeNodeDependentHealth(nodeID)
 	}
 }
 
 func (h *Handler) recordNodeRuntimeReconcileState(nodeID int64, running bool) {
+	h.recordNodeRuntimeReconcileOutcome(nodeID, running, "")
+}
+
+func (h *Handler) recordNodeRuntimeReconcileOutcome(nodeID int64, running bool, reason string) {
 	if h == nil || h.repo == nil || nodeID <= 0 {
 		return
 	}
+	now := time.Now().UnixMilli()
 	state := "degraded"
 	if running {
 		state = "running"
 	}
-	_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, state, time.Now().UnixMilli())
+	_ = h.repo.UpdateOnlineNodeRuntimeState(nodeID, state, now)
+	if running {
+		if recovered, err := h.repo.MarkNodeEventsRecovered(nodeID, []string{"runtime_sync_failed"}, now); err == nil && recovered > 0 {
+			_ = h.repo.RecordNodeEvent(nodeID, "runtime_sync_recovered", "info", "运行配置已恢复", "节点转发与多端口业务配置已同步完成，运行状态恢复正常。", "", now)
+		}
+	} else {
+		detail := strings.TrimSpace(reason)
+		msg := "节点运行配置同步失败，系统将自动退避重试"
+		if detail != "" {
+			msg = fmt.Sprintf("节点运行配置同步失败（%s），系统将自动退避重试", detail)
+		}
+		log.Printf("node runtime reconcile degraded node_id=%d reason=%s", nodeID, detail)
+		_ = h.repo.RecordNodeEvent(nodeID, "runtime_sync_failed", "error", "运行配置同步异常", msg, detail, now)
+	}
+}
+
+func nodeLocalRuntimeRetryDelay(attempt int) time.Duration {
+	base := nodeOnlineRedeployCooldown
+	if base <= 0 {
+		base = 30 * time.Second
+	}
+	delay := base
+	for i := 1; i < attempt && delay < 5*time.Minute; i++ {
+		delay *= 2
+	}
+	if delay > 5*time.Minute {
+		delay = 5 * time.Minute
+	}
+	return delay
 }
 
 // Local retries are separate from reconnect reconciliation: a failed local
@@ -445,11 +497,17 @@ func (h *Handler) scheduleNodeLocalRuntimeRetry(nodeID int64) {
 	if h.nodeLocalRuntimeRetryQueued == nil {
 		h.nodeLocalRuntimeRetryQueued = make(map[int64]struct{})
 	}
+	if h.nodeLocalRuntimeRetryAttempt == nil {
+		h.nodeLocalRuntimeRetryAttempt = make(map[int64]int)
+	}
 	if _, queued := h.nodeLocalRuntimeRetryQueued[nodeID]; queued {
 		return
 	}
+	h.nodeLocalRuntimeRetryAttempt[nodeID]++
+	attempt := h.nodeLocalRuntimeRetryAttempt[nodeID]
+	delay := nodeLocalRuntimeRetryDelay(attempt)
 	h.nodeLocalRuntimeRetryQueued[nodeID] = struct{}{}
-	time.AfterFunc(nodeOnlineRedeployCooldown, func() {
+	time.AfterFunc(delay, func() {
 		h.upgradeMu.Lock()
 		_, queued := h.nodeLocalRuntimeRetryQueued[nodeID]
 		delete(h.nodeLocalRuntimeRetryQueued, nodeID)
@@ -464,6 +522,7 @@ func (h *Handler) scheduleNodeLocalRuntimeRetry(nodeID int64) {
 func (h *Handler) clearNodeLocalRuntimeRetry(nodeID int64) {
 	h.upgradeMu.Lock()
 	delete(h.nodeLocalRuntimeRetryQueued, nodeID)
+	delete(h.nodeLocalRuntimeRetryAttempt, nodeID)
 	h.upgradeMu.Unlock()
 }
 
@@ -486,11 +545,11 @@ func (h *Handler) retryNodeLocalRuntime(nodeID int64) {
 	h.nodeOnlineRedeploying[nodeID] = struct{}{}
 	h.upgradeMu.Unlock()
 	defer h.finishNodeOnlineRedeploy(nodeID)
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.recordNodeRuntimeReconcileState(nodeID, false)
+	if ok, reason := h.redeployLocalNodeRuntimeWithReason(nodeID); !ok {
+		h.recordNodeRuntimeReconcileOutcome(nodeID, false, reason)
 		h.scheduleNodeLocalRuntimeRetry(nodeID)
 	} else {
-		h.recordNodeRuntimeReconcileState(nodeID, true)
+		h.recordNodeRuntimeReconcileOutcome(nodeID, true, "")
 		h.clearNodeLocalRuntimeRetry(nodeID)
 		h.probeNodeDependentHealth(nodeID)
 	}
@@ -609,16 +668,28 @@ func (h *Handler) reconcileSharedNodeRuntime(nodeID int64) bool {
 }
 
 func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
-	ixRouteOK := h.reconcileIXRoutesOnNode(nodeID) == nil
+	ok, _ := h.redeployLocalNodeRuntimeWithReason(nodeID)
+	return ok
+}
+
+func (h *Handler) redeployLocalNodeRuntimeWithReason(nodeID int64) (bool, string) {
+	var reasons []string
+	ixErr := h.reconcileIXRoutesOnNode(nodeID)
+	ixRouteOK := ixErr == nil
+	if ixErr != nil {
+		summary := summarizeJoinedError(ixErr)
+		reasons = append(reasons, fmt.Sprintf("多端口业务同步失败: %s", summary))
+		log.Printf("post-upgrade redeploy: reconcile IX routes for node %d failed: %s", nodeID, summary)
+	}
 	tunnelIDs, err := h.repo.ListActiveTunnelIDsByNode(nodeID)
 	if err != nil {
-		fmt.Printf("post-upgrade redeploy: list tunnels for node %d failed: %v\n", nodeID, err)
-		return false
+		log.Printf("post-upgrade redeploy: list tunnels for node %d failed: %v", nodeID, err)
+		return false, fmt.Sprintf("读取隧道列表失败: %v", err)
 	}
 	forwardIDs, err := h.repo.ListForwardIDsByNode(nodeID)
 	if err != nil {
-		fmt.Printf("post-upgrade redeploy: list forwards for node %d failed: %v\n", nodeID, err)
-		return false
+		log.Printf("post-upgrade redeploy: list forwards for node %d failed: %v", nodeID, err)
+		return false, fmt.Sprintf("读取转发列表失败: %v", err)
 	}
 
 	// First pass: deploy everything
@@ -626,7 +697,8 @@ func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
 	for _, tunnelID := range tunnelIDs {
 		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
 			tunnelFailed[tunnelID] = struct{}{}
-			fmt.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v\n", tunnelID, nodeID, err)
+			reasons = append(reasons, fmt.Sprintf("隧道 #%d 同步失败: %v", tunnelID, err))
+			log.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v", tunnelID, nodeID, err)
 		}
 	}
 
@@ -641,14 +713,28 @@ func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
 		if _, skipped := tunnelFailed[forward.TunnelID]; skipped {
 			continue
 		}
+		if forward.Status != 1 {
+			// Never resurrect paused or traffic-limit-paused forwards on Agent reconnect;
+			// best-effort pause in case the Agent still had an active listener locally.
+			_ = h.controlForwardServices(forward, "PauseService", true)
+			continue
+		}
 		if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {
 			failedForwards = append(failedForwards, failedForward{id: forwardID, forward: forward, err: err})
-			fmt.Printf("post-upgrade redeploy: forward %d failed on node %d: %v\n", forwardID, nodeID, err)
+			log.Printf("post-upgrade redeploy: forward %d failed on node %d: %v", forwardID, nodeID, err)
 		}
 	}
 
 	// Retry failed items with exponential backoff (max 3 attempts)
-	return ixRouteOK && h.retryFailedRedeploys(nodeID, tunnelFailed, failedForwards)
+	fwdOK := h.retryFailedRedeploys(nodeID, tunnelFailed, failedForwards)
+	if !fwdOK {
+		reasons = append(reasons, fmt.Sprintf("转发同步失败(隧道=%d 转发=%d)", len(tunnelFailed), len(failedForwards)))
+	}
+	ok := ixRouteOK && fwdOK
+	if ok {
+		return true, ""
+	}
+	return false, strings.Join(reasons, "；")
 }
 
 // isRetryableError returns true if the error looks transient and worth retrying.
@@ -727,4 +813,32 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 		fmt.Printf("post-upgrade redeploy: forward %d permanently failed on node %d after retries\n", ff.id, nodeID)
 	}
 	return false
+}
+
+func summarizeJoinedError(err error) string {
+	if err == nil {
+		return ""
+	}
+	rawLines := strings.Split(strings.TrimSpace(err.Error()), "\n")
+	counts := make(map[string]int)
+	order := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		if _, seen := counts[ln]; !seen {
+			order = append(order, ln)
+		}
+		counts[ln]++
+	}
+	parts := make([]string, 0, len(order))
+	for _, ln := range order {
+		if counts[ln] > 1 {
+			parts = append(parts, fmt.Sprintf("%s（共 %d 项）", ln, counts[ln]))
+		} else {
+			parts = append(parts, ln)
+		}
+	}
+	return strings.Join(parts, "；")
 }

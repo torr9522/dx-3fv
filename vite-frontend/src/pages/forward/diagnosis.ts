@@ -4,11 +4,19 @@ export interface ForwardDiagnosisEntry {
   description: string;
   nodeName: string;
   nodeId: string;
+  fromLabel?: string;
+  toLabel?: string;
+  section?: string;
+  target?: string;
   targetIp: string;
   targetPort?: number;
   message?: string;
   averageTime?: number;
   packetLoss?: number;
+  failureRate?: number;
+  successCount?: number;
+  totalCount?: number;
+  quality?: string;
   protocol?: string;
   method?: string;
   status?: "PASS" | "FAIL" | "UNVERIFIED" | "NOT_PROBED";
@@ -21,6 +29,15 @@ export interface ForwardDiagnosisEntry {
 export interface ForwardDiagnosisResult {
   forwardName: string;
   timestamp: number;
+  overallStatus?: "PASS" | "FAIL" | "TCP_NOT_APPLICABLE";
+  tcpNotApplicable?: boolean;
+  message?: string;
+  estimatedLatencyMs?: number;
+  totalHops?: number;
+  successHops?: number;
+  failedHops?: number;
+  faultLocation?: string;
+  faultReason?: string;
   results: ForwardDiagnosisEntry[];
 }
 

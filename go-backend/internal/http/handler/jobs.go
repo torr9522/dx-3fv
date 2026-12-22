@@ -24,8 +24,14 @@ func (h *Handler) StartBackgroundJobs() {
 		} else {
 			h.livenessInitialized = true
 		}
+		if purged, pErr := h.repo.PurgeOrphanIXRouteRuntimes(); pErr != nil {
+			log.Printf("orphan ix_route_runtime startup cleanup failed: %v", pErr)
+		} else if purged > 0 {
+			log.Printf("orphan ix_route_runtime startup cleanup removed %d rows", purged)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	h.jobsCtx = ctx
 	h.jobsCancel = cancel
 	h.jobsStarted = true
 	h.jobsWG.Add(10)
@@ -104,6 +110,13 @@ func (h *Handler) retryPendingPeerShareOperations() {
 
 func (h *Handler) runValidateLicenseJob(ctx context.Context) {
 	defer h.jobsWG.Done()
+	if h == nil || h.repo == nil {
+		return
+	}
+	// In personal self-hosted mode with no commercial license key, skip periodic external validation.
+	if key, _ := h.repo.GetViteConfigValue("license_key"); key == "" {
+		return
+	}
 	h.validateLicenseJob()
 	ticker := time.NewTicker(12 * time.Hour)
 	defer ticker.Stop()
@@ -113,6 +126,9 @@ func (h *Handler) runValidateLicenseJob(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if key, _ := h.repo.GetViteConfigValue("license_key"); key == "" {
+				return
+			}
 			h.validateLicenseJob()
 		}
 	}
@@ -219,19 +235,35 @@ func (h *Handler) runNftablesTrafficCollectLoop(ctx context.Context) {
 		h.runNftablesTrafficCollectJob(time.Now())
 	}
 
-	interval := nftablesTrafficCollectInterval
-	if interval <= 0 {
-		interval = 30 * time.Second
+	activeInterval := nftablesTrafficCollectInterval
+	if activeInterval <= 0 {
+		activeInterval = 30 * time.Second
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	const idleInterval = 10 * time.Minute
+
+	nextInterval := func() time.Duration {
+		if h == nil || h.repo == nil {
+			return idleInterval
+		}
+		nodes, err := h.repo.ListNftablesNodesForCollection()
+		if err != nil || len(nodes) == 0 {
+			return idleInterval
+		}
+		return activeInterval
+	}
 
 	for {
+		timer := time.NewTimer(nextInterval())
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			h.runNftablesTrafficCollectJob(time.Now())
+		case <-timer.C:
+			if h.repo != nil {
+				if nodes, err := h.repo.ListNftablesNodesForCollection(); err == nil && len(nodes) > 0 {
+					h.runNftablesTrafficCollectJob(time.Now())
+				}
+			}
 		}
 	}
 }
@@ -350,6 +382,7 @@ func (h *Handler) runResetAndExpiryJob(now time.Time) {
 	h.disableExpiredUsers(now.UnixMilli())
 	h.disableExpiredUserTunnels(now.UnixMilli())
 	_ = h.repo.PurgeFlowUploadReceiptsBefore(now.Add(-7 * 24 * time.Hour).UnixMilli())
+	_, _ = h.repo.PruneNodeEventLogs(now.Add(-7 * 24 * time.Hour).UnixMilli())
 }
 
 func (h *Handler) resetMonthlyFlow(now time.Time) {

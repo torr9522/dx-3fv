@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,27 +31,42 @@ type ixRouteDiagnosisRequest struct {
 }
 
 type ixRouteProbeLeg struct {
-	Protocol  string  `json:"protocol"`
-	Leg       string  `json:"leg"`
-	From      string  `json:"from"`
-	To        string  `json:"to"`
-	Method    string  `json:"method"`
-	Status    string  `json:"status"`
-	LatencyMS float64 `json:"latencyMs"`
-	Loss      float64 `json:"loss"`
-	Error     string  `json:"error,omitempty"`
+	Protocol     string  `json:"protocol"`
+	Leg          string  `json:"leg"`
+	Section      string  `json:"section,omitempty"`
+	From         string  `json:"from"`
+	To           string  `json:"to"`
+	Target       string  `json:"target,omitempty"`
+	Method       string  `json:"method"`
+	Status       string  `json:"status"`
+	LatencyMS    float64 `json:"latencyMs"`
+	Loss         float64 `json:"loss"`
+	FailureRate  float64 `json:"failureRate"`
+	SuccessCount int     `json:"successCount,omitempty"`
+	TotalCount   int     `json:"totalCount,omitempty"`
+	Quality      string  `json:"quality,omitempty"`
+	Error        string  `json:"error,omitempty"`
 }
 
 type ixRouteDiagnosisResult struct {
-	ID            int64               `json:"id"`
-	RouteID       int64               `json:"routeId"`
-	TaskType      ixDiagnosisTaskType `json:"taskType"`
-	ProtocolMode  string              `json:"protocolMode"`
-	PayloadEcho   bool                `json:"payloadEcho"`
-	OverallStatus string              `json:"overallStatus"`
-	StartedTime   int64               `json:"startedTime"`
-	CompletedTime int64               `json:"completedTime"`
-	Legs          []ixRouteProbeLeg   `json:"legs"`
+	ID                 int64               `json:"id"`
+	RouteID            int64               `json:"routeId"`
+	RouteName          string              `json:"routeName,omitempty"`
+	TaskType           ixDiagnosisTaskType `json:"taskType"`
+	ProtocolMode       string              `json:"protocolMode"`
+	PayloadEcho        bool                `json:"payloadEcho"`
+	OverallStatus      string              `json:"overallStatus"`
+	TCPNotApplicable   bool                `json:"tcpNotApplicable,omitempty"`
+	Message            string              `json:"message,omitempty"`
+	EstimatedLatencyMS float64             `json:"estimatedLatencyMs"`
+	TotalHops          int                 `json:"totalHops"`
+	SuccessHops        int                 `json:"successHops"`
+	FailedHops         int                 `json:"failedHops"`
+	FaultLocation      string              `json:"faultLocation,omitempty"`
+	FaultReason        string              `json:"faultReason,omitempty"`
+	StartedTime        int64               `json:"startedTime"`
+	CompletedTime      int64               `json:"completedTime"`
+	Legs               []ixRouteProbeLeg   `json:"legs"`
 }
 
 func numberFromCommand(data map[string]interface{}, key string) float64 {
@@ -85,22 +102,107 @@ func unverifiedIXLeg(protocol, leg, from, to, method, reason string) ixRouteProb
 }
 
 func (h *Handler) tcpConnectIXLeg(nodeID int64, leg, from, to, host string, port int) ixRouteProbeLeg {
-	item := ixRouteProbeLeg{Protocol: "tcp", Leg: leg, From: from, To: to, Method: "tcp_connect"}
-	data, err := h.tcpPingViaNode(nodeID, host, port, diagnosisExecOptions{pingCount: 1, pingTimeoutMS: 5000, commandTimeout: 8 * time.Second})
-	if err != nil {
-		item.Status, item.Error = ixProbeFail, err.Error()
+	return h.tcpConnectIXLegWithMode(context.Background(), nodeID, leg, from, to, host, port, true)
+}
+
+func (h *Handler) tcpConnectIXLegWithContext(ctx context.Context, nodeID int64, leg, from, to, host string, port int) ixRouteProbeLeg {
+	return h.tcpConnectIXLegWithMode(ctx, nodeID, leg, from, to, host, port, false)
+}
+
+func (h *Handler) tcpConnectIXLegWithMode(ctx context.Context, nodeID int64, leg, from, to, host string, port int, manual bool) ixRouteProbeLeg {
+	section := "目标连接"
+	if leg == "gz_to_ix" {
+		section = "隧道链路"
+	}
+	pingCount := 1
+	pingTimeoutMS := 5000
+	commandTimeout := 8 * time.Second
+	if manual {
+		pingCount = manualDiagnosisPingCount
+		pingTimeoutMS = manualDiagnosisAttemptTimeout
+		commandTimeout = manualDiagnosisHopTimeout
+	}
+	item := ixRouteProbeLeg{
+		Protocol:   "tcp",
+		Leg:        leg,
+		Section:    section,
+		From:       from,
+		To:         to,
+		Target:     fmt.Sprintf("%s:%d", host, port),
+		Method:     "tcp_connect",
+		TotalCount: pingCount,
+	}
+	if ctx != nil && ctx.Err() != nil {
+		item.Status = ixProbeFail
+		item.Loss = 100
+		item.FailureRate = 100
+		item.Quality = "失败"
+		item.Error = "连接超时"
 		return item
 	}
-	item.LatencyMS = numberFromCommand(data, "averageTime")
-	item.Loss = numberFromCommand(data, "packetLoss")
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				item.Status = ixProbeFail
+				item.Loss = 100
+				item.FailureRate = 100
+				item.Quality = "失败"
+				item.Error = "连接超时"
+				return item
+			}
+			if remaining < commandTimeout {
+				commandTimeout = remaining
+			}
+			if remMS := int(remaining / time.Millisecond); remMS < pingTimeoutMS {
+				if remMS < 200 {
+					remMS = 200
+				}
+				pingTimeoutMS = remMS
+			}
+		}
+	}
+	var roundScope *businessHealthRoundScope
+	if !manual {
+		roundScope = businessHealthRoundScopeFromContext(ctx)
+	}
+	data, err := h.tcpPingViaNode(nodeID, host, port, diagnosisExecOptions{
+		pingCount:      pingCount,
+		pingTimeoutMS:  pingTimeoutMS,
+		commandTimeout: commandTimeout,
+		roundScope:     roundScope,
+		ctx:            ctx,
+	})
+	if err != nil {
+		item.Status = ixProbeFail
+		item.Loss = 100
+		item.FailureRate = 100
+		item.Quality = "失败"
+		item.Error = localizeProbeError(err.Error())
+		return item
+	}
+	item.LatencyMS = roundLatencyMS(numberFromCommand(data, "averageTime"))
+	item.Loss = roundLatencyMS(numberFromCommand(data, "packetLoss"))
+	item.FailureRate = item.Loss
+	if sc := int(asInt64(data["successCount"], 0)); sc > 0 {
+		item.SuccessCount = sc
+	}
+	if tc := int(asInt64(data["totalCount"], 0)); tc > 0 {
+		item.TotalCount = tc
+	}
 	if boolFromCommand(data, "success") {
 		item.Status = ixProbePass
+		if item.SuccessCount == 0 {
+			item.SuccessCount = item.TotalCount
+		}
+		item.Quality = diagnosisQualityLabel(item.LatencyMS, item.FailureRate, true)
 	} else {
 		item.Status = ixProbeFail
-		item.Error = stringFromCommand(data, "errorMessage")
-		if item.Error == "" {
-			item.Error = "TCP connect failed"
-		}
+		item.Loss = 100
+		item.FailureRate = 100
+		item.Quality = "失败"
+		rawErr := stringFromCommand(data, "errorMessage")
+		item.Error = localizeProbeError(rawErr)
 	}
 	return item
 }
@@ -197,6 +299,13 @@ func (h *Handler) runIXRouteDiagnosis(routeID int64) (*ixRouteDiagnosisResult, e
 // executeIXRouteDiagnosis shares only the low-level Agent probe transport.
 // Manual and automatic tasks retain separate policies and persistence paths.
 func (h *Handler) executeIXRouteDiagnosis(routeID int64, taskType ixDiagnosisTaskType) (*ixRouteDiagnosisResult, error) {
+	return h.executeIXRouteDiagnosisWithContext(context.Background(), routeID, taskType)
+}
+
+func (h *Handler) executeIXRouteDiagnosisWithContext(ctx context.Context, routeID int64, taskType ixDiagnosisTaskType) (*ixRouteDiagnosisResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if taskType != ixDiagnosisManual && taskType != ixDiagnosisAuto {
 		return nil, errors.New("unsupported diagnosis task type")
 	}
@@ -241,15 +350,56 @@ func (h *Handler) executeIXRouteDiagnosis(routeID int64, taskType ixDiagnosisTas
 	}
 	started := time.Now().UnixMilli()
 	result := &ixRouteDiagnosisResult{
-		RouteID: route.ID, TaskType: taskType, ProtocolMode: route.ProtocolMode,
+		RouteID: route.ID, RouteName: route.Name, TaskType: taskType, ProtocolMode: route.ProtocolMode,
 		PayloadEcho: false, StartedTime: started,
 	}
-	result.Legs = append(result.Legs,
-		h.tcpConnectIXLeg(profile.EntryNodeID, "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort),
-		h.tcpConnectIXLeg(profile.IXNodeID, "ix_to_landing", ixNode.Name, "落地", landingHost, route.LandingPort),
-		h.tcpConnectIXLeg(profile.EntryNodeID, "end_to_end", entryNode.Name, "落地", ixLocalProbeHost(entryNode, "tcp"), route.EntryPort),
-	)
+	if !ixRouteSupportsTCP(route.ProtocolMode) {
+		result.TCPNotApplicable = true
+		result.OverallStatus = "TCP_NOT_APPLICABLE"
+		result.Message = "当前业务为纯 UDP 协议，TCP 链路探测不适用"
+		result.CompletedTime = time.Now().UnixMilli()
+		return result, nil
+	}
+	// Verify entry runtime listener without loopback 127.0.0.1 TCP dial.
+	if err := h.verifyIXRouteEntryListener(ctx, route.ID, profile.EntryNodeID, entryNode.Name); err != nil {
+		localized := localizeProbeError(err.Error())
+		result.Legs = append(result.Legs, ixRouteProbeLeg{
+			Protocol:    "tcp",
+			Leg:         "runtime",
+			Section:     "隧道链路",
+			From:        entryNode.Name,
+			To:          ixNode.Name,
+			Method:      "service_check",
+			Status:      ixProbeFail,
+			Loss:        100,
+			FailureRate: 100,
+			Quality:     "失败",
+			Error:       localized,
+		})
+	} else {
+		result.Legs = append(result.Legs,
+			h.tcpConnectIXLegWithMode(ctx, profile.EntryNodeID, "gz_to_ix", entryNode.Name, ixNode.Name, ixPublicHost, route.IXPublicPort, manual),
+			h.tcpConnectIXLegWithMode(ctx, profile.IXNodeID, "ix_to_landing", ixNode.Name, "目标落地", landingHost, route.LandingPort, manual),
+		)
+	}
 	result.OverallStatus = overallIXProbeStatus(result.Legs)
+	result.TotalHops = len(result.Legs)
+	sumLatency := 0.0
+	for _, leg := range result.Legs {
+		if leg.Status == ixProbePass {
+			result.SuccessHops++
+			sumLatency += leg.LatencyMS
+		} else if leg.Status == ixProbeFail {
+			result.FailedHops++
+			if result.FaultLocation == "" {
+				result.FaultLocation = fmt.Sprintf("%s → %s", leg.From, leg.To)
+				result.FaultReason = localizeProbeError(leg.Error)
+			}
+		}
+	}
+	if result.OverallStatus == ixProbePass {
+		result.EstimatedLatencyMS = roundLatencyMS(sumLatency)
+	}
 	result.CompletedTime = time.Now().UnixMilli()
 	if manual {
 		stored := &model.IXRouteDiagnosis{RouteID: route.ID, ProtocolMode: route.ProtocolMode, PayloadEcho: false, OverallStatus: result.OverallStatus, StartedTime: result.StartedTime, CompletedTime: result.CompletedTime}
@@ -276,7 +426,9 @@ func (h *Handler) ixRouteDiagnose(w http.ResponseWriter, r *http.Request) {
 	}
 	// payloadEcho is accepted for older clients but no longer changes the
 	// manual policy. Manual diagnosis verifies the three configured TCP legs.
-	result, err := h.runIXRouteDiagnosis(request.ID)
+	ctx, cancel := context.WithTimeout(r.Context(), manualDiagnosisTotalTimeout)
+	defer cancel()
+	result, err := h.executeIXRouteDiagnosisWithContext(ctx, request.ID, ixDiagnosisManual)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return

@@ -129,11 +129,19 @@ func LoggerOption(logger logger.Logger) Option {
 }
 
 type defaultService struct {
-	name     string
-	listener listener.Listener
-	handler  handler.Handler
-	status   *Status
-	options  options
+	name           string
+	listener       listener.Listener
+	handler        handler.Handler
+	status         *Status
+	options        options
+	trafficFlushMu sync.Mutex
+
+	connMu         sync.Mutex
+	activeConns    map[net.Conn]struct{}
+	listenerClosed bool
+	connsClosed    bool
+	serveCancel    context.CancelFunc
+	retiredPrev    []service.Service
 }
 
 func NewService(name string, ln listener.Listener, h handler.Handler, opts ...Option) service.Service {
@@ -142,10 +150,11 @@ func NewService(name string, ln listener.Listener, h handler.Handler, opts ...Op
 		opt(&options)
 	}
 	s := &defaultService{
-		name:     name,
-		listener: ln,
-		handler:  h,
-		options:  options,
+		name:        name,
+		listener:    ln,
+		handler:     h,
+		options:     options,
+		activeConns: make(map[net.Conn]struct{}),
 		status: &Status{
 			createTime: time.Now(),
 			events:     make([]Event, 0, MaxEventSize),
@@ -173,6 +182,13 @@ func (s *defaultService) Serve() error {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
+	s.connMu.Lock()
+	s.serveCancel = cancel
+	alreadyClosed := s.connsClosed
+	s.connMu.Unlock()
+	if alreadyClosed {
+		cancel()
+	}
 	defer cancel()
 
 	if s.status.Stats() != nil {
@@ -260,10 +276,16 @@ func (s *defaultService) Serve() error {
 			continue
 		}
 
+		if !s.trackConn(conn) {
+			_ = conn.Close()
+			continue
+		}
+
 		wg.Add(1)
 
-		go func() {
+		go func(rawConn net.Conn) {
 			defer wg.Done()
+			defer s.untrackConn(rawConn)
 
 			if v := xmetrics.GetCounter(xmetrics.MetricServiceRequestsCounter,
 				metrics.Labels{"service": s.name, "client": clientIP}); v != nil {
@@ -289,7 +311,9 @@ func (s *defaultService) Serve() error {
 			}
 
 			if err := s.handler.Handle(ctx, conn); err != nil {
-				if !errors.Is(err, net.ErrClosed) {
+				if errors.Is(err, io.EOF) {
+					log.Debug(err)
+				} else if !errors.Is(err, net.ErrClosed) {
 					log.Error(err)
 				}
 				if v := xmetrics.GetCounter(xmetrics.MetricServiceHandlerErrorsCounter,
@@ -300,7 +324,7 @@ func (s *defaultService) Serve() error {
 					sts.Add(stats.KindTotalErrs, 1)
 				}
 			}
-		}()
+		}(conn)
 	}
 }
 
@@ -308,14 +332,132 @@ func (s *defaultService) Status() *Status {
 	return s.status
 }
 
+func (s *defaultService) trackConn(c net.Conn) bool {
+	if c == nil {
+		return false
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.connsClosed {
+		return false
+	}
+	if s.activeConns == nil {
+		s.activeConns = make(map[net.Conn]struct{})
+	}
+	s.activeConns[c] = struct{}{}
+	return true
+}
+
+func (s *defaultService) untrackConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	s.connMu.Lock()
+	delete(s.activeConns, c)
+	s.connMu.Unlock()
+}
+
+// ReleaseListener closes only the underlying listener so a replacement service can bind
+// the same address before existing active connections of this service are terminated.
+func (s *defaultService) ReleaseListener() error {
+	s.connMu.Lock()
+	if s.listenerClosed {
+		s.connMu.Unlock()
+		return nil
+	}
+	s.listenerClosed = true
+	ln := s.listener
+	s.connMu.Unlock()
+	if ln != nil {
+		return ln.Close()
+	}
+	return nil
+}
+
+// CloseActiveConns cancels the service context and closes every active connection owned
+// exclusively by this service instance (never touching sibling services or shared relays).
+// AdoptRetired attaches a previous service instance whose listener was released
+// during a rolled-back update so its remaining connections are still terminated
+// when this service is later replaced, paused, or deleted.
+func (s *defaultService) AdoptRetired(prev service.Service) {
+	if s == nil || prev == nil || prev == s {
+		return
+	}
+	s.connMu.Lock()
+	if s.connsClosed {
+		s.connMu.Unlock()
+		_ = prev.Close()
+		return
+	}
+	s.retiredPrev = append(s.retiredPrev, prev)
+	s.connMu.Unlock()
+}
+
+func (s *defaultService) CloseActiveConns() {
+	s.connMu.Lock()
+	s.connsClosed = true
+	cancel := s.serveCancel
+	conns := make([]net.Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
+	}
+	s.activeConns = nil
+	retired := s.retiredPrev
+	s.retiredPrev = nil
+	s.connMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	for _, prev := range retired {
+		_ = prev.Close()
+	}
+}
+
 func (s *defaultService) Close() error {
 	s.execCmds("pre-down", s.options.preDown)
 	defer s.execCmds("post-down", s.options.postDown)
 
+	var err error
 	if closer, ok := s.handler.(io.Closer); ok {
 		closer.Close()
 	}
-	return s.listener.Close()
+	err = s.ReleaseListener()
+	s.CloseActiveConns()
+	s.flushPendingTraffic(true)
+	return err
+}
+
+func (s *defaultService) flushPendingTraffic(closing bool) (uint64, uint64) {
+	if s == nil || s.status == nil {
+		return 0, 0
+	}
+	s.trafficFlushMu.Lock()
+	defer s.trafficFlushMu.Unlock()
+
+	st := s.status.Stats()
+	if st == nil {
+		return 0, 0
+	}
+	inputBytes := st.Get(stats.KindInputBytes)
+	outputBytes := st.Get(stats.KindOutputBytes)
+	if outputBytes == 0 && inputBytes == 0 {
+		return 0, 0
+	}
+
+	globalManager := GetGlobalTrafficManager()
+	if closing {
+		globalManager.AddClosingTraffic(s.name, int64(outputBytes), int64(inputBytes))
+	} else {
+		globalManager.AddTraffic(s.name, int64(outputBytes), int64(inputBytes))
+	}
+	if xs, ok := st.(*xstats.Stats); ok {
+		xs.ResetTraffic(st.Get(stats.KindInputBytes)-inputBytes, st.Get(stats.KindOutputBytes)-outputBytes)
+	}
+	return inputBytes, outputBytes
 }
 
 func (s *defaultService) execCmds(phase string, cmds []string) {
@@ -388,8 +530,7 @@ func (s *defaultService) observeStats(ctx context.Context) {
 
 			isUpdated := st.IsUpdated()
 			if isUpdated {
-				inputBytes := st.Get(stats.KindInputBytes)
-				outputBytes := st.Get(stats.KindOutputBytes)
+				inputBytes, outputBytes := s.flushPendingTraffic(false)
 
 				evs := []observer.Event{
 					xstats.StatsEvent{
@@ -403,17 +544,6 @@ func (s *defaultService) observeStats(ctx context.Context) {
 					},
 				}
 
-				// 将流量累积到全局管理器，而不是立即上报
-				if outputBytes > 0 || inputBytes > 0 {
-					globalManager := GetGlobalTrafficManager()
-					globalManager.AddTraffic(s.name, int64(outputBytes), int64(inputBytes))
-
-					// 立即重置流量计数（因为已经记录到全局管理器中）
-					if xstats, ok := st.(*xstats.Stats); ok {
-						xstats.ResetTraffic(st.Get(stats.KindInputBytes)-inputBytes, st.Get(stats.KindOutputBytes)-outputBytes)
-					}
-				}
-
 				if err := s.options.observer.Observe(ctx, evs); err != nil {
 					fmt.Printf("发送观察器事件失败: %v", err)
 					events = evs
@@ -421,6 +551,7 @@ func (s *defaultService) observeStats(ctx context.Context) {
 			}
 
 		case <-ctx.Done():
+			s.flushPendingTraffic(true)
 			return
 		}
 	}

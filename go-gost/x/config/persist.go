@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,9 +11,11 @@ import (
 )
 
 var (
-	persistPath   string
-	persistMu     sync.Mutex
-	persistEnable bool
+	persistPath      string
+	persistMu        sync.Mutex
+	persistEnable    bool
+	lastPersistedSum [32]byte
+	hasPersistedSum  bool
 )
 
 // SetPersistPath sets the file path where runtime config changes will be
@@ -21,6 +24,9 @@ var (
 func SetPersistPath(path string) {
 	persistMu.Lock()
 	defer persistMu.Unlock()
+	if persistPath != path {
+		hasPersistedSum = false
+	}
 	persistPath = path
 }
 
@@ -63,6 +69,14 @@ func persist() error {
 		return fmt.Errorf("config persist: marshal failed: %w", err)
 	}
 
+	payload := buf.Bytes()
+	sum := sha256.Sum256(payload)
+	if hasPersistedSum && sum == lastPersistedSum {
+		if _, statErr := os.Stat(path); statErr == nil {
+			return nil
+		}
+	}
+
 	// Atomic write: write to temp file then rename
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".gost-*.tmp")
@@ -72,7 +86,7 @@ func persist() error {
 	}
 	tmpName := tmp.Name()
 
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(payload); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
 		fmt.Printf("⚠️ config persist: write failed: %v\n", err)
@@ -89,7 +103,11 @@ func persist() error {
 		fmt.Printf("⚠️ config persist: rename failed: %v\n", err)
 		return fmt.Errorf("config persist: rename failed: %w", err)
 	}
+	lastPersistedSum = sum
+	hasPersistedSum = true
 
-	fmt.Printf("💾 节点配置已持久化到 %s\n", path)
+	if v := os.Getenv("DX3FV_VERBOSE_LOG"); v == "1" || v == "true" || v == "TRUE" || v == "yes" {
+		fmt.Printf("💾 节点配置已持久化到 %s\n", path)
+	}
 	return nil
 }

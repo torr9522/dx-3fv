@@ -62,3 +62,28 @@ export const getNodePublicEntryAddress = (
     normalizePublicEntryAddress(node?.serverIp)
   );
 };
+
+export const extractPrimaryEntryHost = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+
+  const first = value
+    .split(/[,\n]+/)
+    .map((item) => item.trim())
+    .find(Boolean);
+
+  if (!first) return null;
+
+  if (first.startsWith("[")) {
+    const closeIdx = first.indexOf("]");
+    if (closeIdx > 1) {
+      return first.slice(1, closeIdx).trim() || null;
+    }
+  }
+
+  const colonIdx = first.indexOf(":");
+  if (colonIdx > 0 && first.indexOf(":", colonIdx + 1) === -1) {
+    return first.slice(0, colonIdx).trim() || null;
+  }
+
+  return first;
+};

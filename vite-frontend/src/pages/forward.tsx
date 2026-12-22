@@ -1,3 +1,4 @@
+import { SpeedtestModal } from "@/components/speedtest/SpeedtestCenter";
 import type {
   BatchOperationFailure,
   ForwardApiItem,
@@ -6,6 +7,7 @@ import type {
 } from "@/api/types";
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useNavigate } from "react-router";
 import toast from "react-hot-toast";
 import {
   DndContext,
@@ -27,6 +29,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
   Activity,
+  Network,
   Pencil,
   Play,
   RotateCcw,
@@ -36,12 +39,23 @@ import {
 
 import { AnimatedPage } from "@/components/animated-page";
 import { BusinessHealthSummary } from "@/components/business-health-summary";
+import { CopyableEntryValue } from "@/components/copyable-entry-value";
+import { extractPrimaryEntryHost } from "@/utils/entry-address";
 import { LandingTargetFields } from "@/components/landing-target-fields";
 import {
   DiagnosisResultView,
   type DiagnosisDisplayItem,
 } from "@/components/diagnosis-result-view";
 import { formatTraffic } from "@/utils/traffic";
+import {
+  isVisibleInPersonalMode,
+  PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN,
+} from "@/layouts/personal-mode";
+import {
+  formatTrafficLimitGb,
+  parseTrafficLimitGbInput,
+  trafficLimitBytesToGbInput,
+} from "@/utils/traffic-limit";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
@@ -144,6 +158,8 @@ interface Forward {
   status: number;
   inFlow: number;
   outFlow: number;
+  trafficLimitBytes?: number;
+  limitPaused?: number;
   serviceRunning: boolean;
   federationShareFlow?: number;
   maxConn?: number;
@@ -167,10 +183,16 @@ interface Tunnel {
   type?: number;
   status?: number;
   protocol?: string;
+  transportProtocol?: string;
   entryNodeId?: number;
+  entryNodeName?: string;
   exitNodeId?: number;
+  ixNodeName?: string;
+  ixConnectIp?: string;
+  ixPort?: number;
   inIp?: string;
   inNodeId?: Array<{ nodeId: number }>;
+  outNodeId?: Array<{ nodeId: number; port?: number; connectIp?: string; protocol?: string }>;
   inNodePortSta?: number;
   inNodePortEnd?: number;
   portRangeMin?: number;
@@ -193,8 +215,10 @@ interface ForwardForm {
   name: string;
   tunnelId: number | null;
   inPort: number | null;
+  trafficLimitGb: string;
   inIp: string;
   landingTargets: LandingTarget[];
+  protocol: "tcp" | "udp" | "tcp+udp";
   interfaceName?: string;
   strategy: string;
   speedId: number | null;
@@ -600,9 +624,11 @@ const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
       inPort: forward.inPort ?? 0,
       remoteAddr: forward.remoteAddr || "",
       protocol:
-        forward.protocol === "udp" || forward.protocol === "tcp+udp"
+        forward.protocol === "tcp" ||
+        forward.protocol === "udp" ||
+        forward.protocol === "tcp+udp"
           ? forward.protocol
-          : "tcp",
+          : "tcp+udp",
       strategy:
         typeof forward.strategy === "string" ? forward.strategy : "fifo",
       status: typeof forward.status === "number" ? forward.status : 0,
@@ -657,6 +683,7 @@ const SortableTunnelGroupContainer = ({
   bodyClassName,
   children,
   onAddBusiness,
+  onSpeedtest,
   onEditGroup,
   onDeleteGroup,
   pageGroup,
@@ -670,6 +697,7 @@ const SortableTunnelGroupContainer = ({
   bodyClassName: string;
   children: React.ReactNode;
   onAddBusiness: () => void;
+  onSpeedtest?: () => void;
   onEditGroup?: () => void;
   onDeleteGroup?: () => void;
   pageGroup?: ForwardPageGroupApiItem;
@@ -700,9 +728,18 @@ const SortableTunnelGroupContainer = ({
   };
   const tunnelType = tunnelDetails?.type === 1 ? "端口转发" : "隧道转发";
   const tunnelProtocol = (tunnelDetails?.protocol || "tcp").toUpperCase();
+  const sharedIXPort =
+    tunnelDetails?.ixPort || tunnelDetails?.outNodeId?.[0]?.port || null;
   const pathDescription = pageGroup
     ? `${pageGroup.entryNodeName || `Node #${pageGroup.entryNodeId}`} → ${pageGroup.ixNodeName || `Node #${pageGroup.ixNodeId}`}`
-    : `Tunnel #${tunnel.tunnelId}`;
+    : tunnelDetails?.entryNodeName && tunnelDetails?.ixNodeName
+      ? `${tunnelDetails.entryNodeName} → ${tunnelDetails.ixNodeName}`
+      : tunnel.tunnelName;
+  const groupDescription = PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN
+    ? sharedIXPort
+      ? `${pathDescription} · IX 固定端口 :${sharedIXPort}`
+      : pathDescription
+    : `${pathDescription} · Tunnel #${tunnel.tunnelId} · ${tunnelType} · ${tunnelProtocol} · 流量倍率 ${formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}`;
   const tunnelEnabled = tunnelDetails?.status !== 0;
 
   return (
@@ -710,21 +747,25 @@ const SortableTunnelGroupContainer = ({
       <ForwardGroupContainer
         collapsed={collapsed}
         count={tunnel.items.length}
-        description={`${pathDescription} · Tunnel #${tunnel.tunnelId} · ${tunnelType} · ${tunnelProtocol} · 流量倍率 ${formatTunnelTrafficRatio(tunnel.tunnelTrafficRatio)}`}
+        description={groupDescription}
         dragHandle={
-          <div
-            className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
-            title="拖拽分组排序"
-            {...attributes}
-            {...listeners}
-          >
-            <span aria-hidden="true">⠿</span>
-          </div>
+          PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN ? undefined : (
+            <div
+              className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
+              title="拖拽分组排序"
+              {...attributes}
+              {...listeners}
+            >
+              <span aria-hidden="true">⠿</span>
+            </div>
+          )
         }
         name={pageGroup?.name || tunnel.tunnelName}
         statusColor={tunnelEnabled ? "success" : "default"}
-        statusText={tunnelEnabled ? "隧道运行中" : "隧道已停用"}
-        onAddBusiness={onAddBusiness}
+        statusText={tunnelEnabled ? "已启用" : "已停用"}
+        speedtestLabel="链路测速"
+      onSpeedtest={onSpeedtest}
+      onAddBusiness={onAddBusiness}
         onDelete={onDeleteGroup}
         onEdit={onEditGroup}
         onToggle={onToggleCollapsed}
@@ -748,7 +789,10 @@ const SortableForwardBusinessRow = ({
   handleResetFlow,
   showAddressModal,
   health,
+  sharedIXPort,
 }: any) => {
+  void showAddressModal;
+  const entryHost = extractPrimaryEntryHost(forward.inIp);
   const {
     attributes,
     listeners,
@@ -821,28 +865,39 @@ const SortableForwardBusinessRow = ({
         }
         identity={
           <div className="min-w-0">
-            <div className="flex min-w-0 items-start gap-2">
-              <Checkbox
-                aria-label={`选择 ${forward.name}`}
-                isSelected={selectedIds.has(forward.id)}
-                onValueChange={(checked) => toggleSelect(forward.id, checked)}
-              />
-              <button
-                aria-label={`拖拽排序 ${forward.name}`}
-                className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
-                title="拖拽业务排序"
-                type="button"
-                {...attributes}
-                {...listeners}
-              >
-                <span aria-hidden="true">⠿</span>
-              </button>
-              <div className="min-w-0">
-                <div className="break-words font-medium">{forward.name}</div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  <Chip size="sm" variant="bordered">
-                    {String(forward.protocol || "tcp").toUpperCase()}
-                  </Chip>
+            <div
+              className={
+                PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN
+                  ? "min-w-0"
+                  : "flex min-w-0 items-start gap-2"
+              }
+            >
+              {!PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN && (
+                <>
+                  <Checkbox
+                    aria-label={`选择 ${forward.name}`}
+                    isSelected={selectedIds.has(forward.id)}
+                    onValueChange={(checked) =>
+                      toggleSelect(forward.id, checked)
+                    }
+                  />
+                  <button
+                    aria-label={`拖拽排序 ${forward.name}`}
+                    className="cursor-grab p-1 text-default-400 active:cursor-grabbing"
+                    title="拖拽业务排序"
+                    type="button"
+                    {...attributes}
+                    {...listeners}
+                  >
+                    <span aria-hidden="true">⠿</span>
+                  </button>
+                </>
+              )}
+              <div className="min-w-0 text-left">
+                <div className="break-words font-medium text-foreground">
+                  {forward.name}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-start gap-1.5">
                   <Chip color={businessStatus.color} size="sm" variant="flat">
                     业务状态：{businessStatus.text}
                   </Chip>
@@ -853,37 +908,56 @@ const SortableForwardBusinessRow = ({
                   >
                     运行状态：{forward.serviceRunning ? "运行中" : "已停止"}
                   </Chip>
+                  <Chip size="sm" variant="bordered">
+                    {String(forward.protocol || "tcp").toUpperCase()}
+                  </Chip>
                 </div>
               </div>
             </div>
           </div>
         }
         route={
-          <div className="text-sm">
-            <button
-              className="block w-full break-all text-left hover:text-primary"
-              type="button"
-              onClick={() =>
-                showAddressModal(forward.inIp, forward.inPort, "入口端口")
-              }
-            >
-              入口：{formatInAddress(forward.inIp, forward.inPort)}
-            </button>
-            <button
-              className="block w-full break-all text-left text-default-500 hover:text-primary"
-              type="button"
-              onClick={() =>
-                showAddressModal(forward.remoteAddr, null, "目标地址")
-              }
-            >
-              目标：{formatRemoteAddress(forward.remoteAddr)}
-            </button>
+          <div className="text-sm break-all">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex min-w-0 items-center">
+                IP：
+                <CopyableEntryValue
+                  label="入口 IP"
+                  value={entryHost || formatInAddress(forward.inIp, null)}
+                />
+              </span>
+              <span className="inline-flex items-center">
+                端口：
+                <CopyableEntryValue
+                  label="入口端口"
+                  value={forward.inPort || null}
+                />
+              </span>
+            </div>
+            <div className="text-default-500">
+              {sharedIXPort
+                ? `共享 IX :${sharedIXPort} → ${formatRemoteAddress(forward.remoteAddr)}`
+                : `落地：${formatRemoteAddress(forward.remoteAddr)}`}
+            </div>
           </div>
         }
         traffic={
           <div className="text-sm">
-            <div>累计流量</div>
-            <div className="text-default-500">{formatTraffic(flow)}</div>
+            <div>
+              累计流量：{formatTraffic(flow)}
+              {Number(forward.trafficLimitBytes || 0) > 0 && (
+                <span className="ml-1 text-xs text-default-500">
+                  / {formatTrafficLimitGb(forward.trafficLimitBytes)}
+                </span>
+              )}
+            </div>
+            {forward.limitPaused === 1 && (
+              <div className="mt-1">
+                <Chip color="danger" size="sm" variant="flat">
+                  流量已达上限
+                </Chip>
+              </div>
+            )}
             <Button
               className="mt-1 h-7 min-w-0 px-2 text-xs"
               isDisabled={flow <= 0}
@@ -895,7 +969,11 @@ const SortableForwardBusinessRow = ({
               重置流量
             </Button>
             <div className="mt-2">
-              <BusinessHealthSummary compact health={health} />
+              <BusinessHealthSummary
+                compact
+                enabled={forward.status === 1}
+                health={health}
+              />
             </div>
           </div>
         }
@@ -1017,13 +1095,18 @@ export default function ForwardPage() {
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
   const [groupScopeId, setGroupScopeId] = useState<number | null>(null);
+  const navigate = useNavigate();
   const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [tunnelsLoadError, setTunnelsLoadError] = useState<string | null>(null);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupForm, setGroupForm] = useState({
     id: 0,
     name: "",
     tunnelId: 0,
+    protocol: "tcp+udp" as "tcp" | "udp" | "tcp+udp" | "",
+    businessCount: 0,
   });
+  const [speedtestPair, setSpeedtestPair] = useState<{ src?: number; dst?: number; name: string } | null>(null);
   const [groupToDelete, setGroupToDelete] =
     useState<ForwardPageGroupApiItem | null>(null);
   // isFilterModalOpen removed
@@ -1050,13 +1133,12 @@ export default function ForwardPage() {
 
     return diagnosisResult.results.map((result, index) => {
       const section =
-        result.fromChainType === 1
-          ? "入口测试"
-          : result.fromChainType === 3
-            ? "出口测试"
-            : result.fromChainType === 2
-              ? `转发链 - 第${result.fromInx || 1}跳`
-              : "业务测试";
+        result.section ||
+        (result.toChainType && result.toChainType > 0
+          ? "隧道链路"
+          : result.fromChainType === 3 || result.fromChainType === 1
+            ? "目标连接"
+            : "隧道链路");
       const status = result.diagnosing
         ? "RUNNING"
         : result.status || (result.success ? "PASS" : "FAIL");
@@ -1064,13 +1146,19 @@ export default function ForwardPage() {
       return {
         id: `${section}-${result.nodeId}-${result.targetIp}-${result.targetPort || 0}-${index}`,
         section,
-        path: result.description,
-        target: `${result.targetIp}:${result.targetPort || "-"}`,
+        path:
+          result.fromLabel && result.toLabel
+            ? `${result.fromLabel} → ${result.toLabel}`
+            : result.description,
+        target:
+          result.target || `${result.targetIp}:${result.targetPort || "-"}`,
         protocol: result.protocol || "tcp",
-        method: result.method || "tcp_connect",
         status,
         latencyMs: status === "PASS" ? result.averageTime : undefined,
-        packetLoss: status === "PASS" ? result.packetLoss : undefined,
+        failureRate: result.failureRate ?? result.packetLoss,
+        successCount: result.successCount,
+        totalCount: result.totalCount,
+        quality: result.quality,
         message: result.message,
       };
     });
@@ -1118,8 +1206,10 @@ export default function ForwardPage() {
     name: "",
     tunnelId: null,
     inPort: null,
+    trafficLimitGb: "",
     inIp: "",
     landingTargets: [emptyLandingTarget()],
+    protocol: "tcp+udp",
     interfaceName: "",
     strategy: "fifo",
     speedId: null,
@@ -1518,8 +1608,12 @@ export default function ForwardPage() {
 
       try {
         const [usageRes, localShareRes] = await Promise.all([
-          getPeerRemoteUsageList(),
-          getPeerShareList(),
+          isVisibleInPersonalMode("/panel-sharing")
+            ? getPeerRemoteUsageList()
+            : Promise.resolve({ code: 0, msg: "", data: [] as Array<Record<string, unknown>> }),
+          isVisibleInPersonalMode("/panel-sharing")
+            ? getPeerShareList()
+            : Promise.resolve({ code: 0, msg: "", data: [] as Array<Record<string, unknown>> }),
         ]);
 
         const flowByShare = new Map<number, number>();
@@ -1764,6 +1858,13 @@ export default function ForwardPage() {
           allTunnelsRes.value.code === 0
         ) {
           setAllTunnels((allTunnelsRes.value.data || []) as Tunnel[]);
+          setTunnelsLoadError(null);
+        } else {
+          const errMsg =
+            allTunnelsRes.status === "fulfilled"
+              ? allTunnelsRes.value.msg || "获取隧道列表失败"
+              : "加载隧道列表失败，请检查网络连接";
+          setTunnelsLoadError(errMsg);
         }
 
         if (nodesRes.status === "fulfilled" && nodesRes.value.code === 0) {
@@ -1884,12 +1985,18 @@ export default function ForwardPage() {
   };
 
   const openNewForwardGroup = () => {
-    setGroupForm({ id: 0, name: "", tunnelId: 0 });
+    setGroupForm({ id: 0, name: "", tunnelId: 0, protocol: "tcp+udp", businessCount: 0 });
     setGroupModalOpen(true);
   };
 
   const openEditForwardGroup = (group: ForwardPageGroupApiItem) => {
-    setGroupForm({ id: group.id, name: group.name, tunnelId: group.tunnelId });
+    setGroupForm({
+      id: group.id,
+      name: group.name,
+      tunnelId: group.tunnelId,
+      protocol: (group.protocol as "tcp" | "udp" | "tcp+udp" | "") || "",
+      businessCount: group.businessCount || 0,
+    });
     setGroupModalOpen(true);
   };
 
@@ -1901,11 +2008,18 @@ export default function ForwardPage() {
     }
     setGroupSaving(true);
     const result = groupForm.id
-      ? await updateForwardPageGroup(groupForm.id, groupForm.name.trim())
+      ? await updateForwardPageGroup(
+          groupForm.id,
+          groupForm.name.trim(),
+          groupForm.businessCount === 0 && groupForm.protocol
+            ? groupForm.protocol
+            : undefined,
+        )
       : await createForwardPageGroup({
           kind: "tunnel",
           name: groupForm.name.trim(),
           tunnelId: groupForm.tunnelId,
+          protocol: groupForm.protocol || "tcp+udp",
         });
 
     setGroupSaving(false);
@@ -1940,13 +2054,24 @@ export default function ForwardPage() {
     setIsEdit(false);
     setInIpTouched(false);
     setGroupScopeId(groupId || null);
+    const matchedGroup =
+      forwardGroups.find((g) => g.id === groupId) ||
+      (tunnelId ? forwardGroupByTunnelId.get(tunnelId) : undefined);
+    const inheritedProtocol: "tcp" | "udp" | "tcp+udp" =
+      matchedGroup?.protocol === "tcp" ||
+      matchedGroup?.protocol === "udp" ||
+      matchedGroup?.protocol === "tcp+udp"
+        ? matchedGroup.protocol
+        : "tcp+udp";
     setForm({
-      groupId: groupId || null,
+      groupId: groupId || matchedGroup?.id || null,
       name: "",
       tunnelId: tunnelId || null,
       inPort: null,
+      trafficLimitGb: "",
       inIp: "",
       landingTargets: [emptyLandingTarget()],
+      protocol: inheritedProtocol,
       interfaceName: "",
       strategy: "fifo",
       speedId: null,
@@ -1975,8 +2100,10 @@ export default function ForwardPage() {
       name: forward.name,
       tunnelId: forward.tunnelId,
       inPort: forward.inPort,
+      trafficLimitGb: trafficLimitBytesToGbInput(forward.trafficLimitBytes),
       inIp: forward.inIp || "",
       landingTargets: parseLandingTargets(forward.remoteAddr),
+      protocol: forward.protocol || "tcp+udp",
       interfaceName: forward.interfaceName || "",
       strategy: forward.strategy || "fifo",
       speedId: normalizeSpeedId(forward.speedId),
@@ -2068,6 +2195,7 @@ export default function ForwardPage() {
 
           return next;
         });
+        await loadData(false);
       } else {
         // 删除失败，询问是否强制删除
         const confirmed = window.confirm(
@@ -2098,6 +2226,7 @@ export default function ForwardPage() {
 
               return next;
             });
+            await loadData(false);
           } else {
             toast.error(forceRes.msg || "强制删除失败");
           }
@@ -2148,6 +2277,16 @@ export default function ForwardPage() {
       const normalizedIPSpeedId = normalizeSpeedId(form.ipSpeedId);
       const ipSpeedLimitAutoCleared = isMissingSpeedLimit(form.ipSpeedId);
 
+      const boundGroup =
+        forwardGroups.find((g) => g.id === form.groupId) ||
+        (form.tunnelId ? forwardGroupByTunnelId.get(form.tunnelId) : undefined);
+      const effectiveProtocol: "tcp" | "udp" | "tcp+udp" =
+        boundGroup?.protocol === "tcp" ||
+        boundGroup?.protocol === "udp" ||
+        boundGroup?.protocol === "tcp+udp"
+          ? boundGroup.protocol
+          : form.protocol;
+
       if (isEdit) {
         const updateData = {
           id: form.id,
@@ -2157,6 +2296,7 @@ export default function ForwardPage() {
           inPort: form.inPort,
           ...(inIpTouched ? { inIp: form.inIp || "" } : {}),
           remoteAddr: processedRemoteAddr,
+          protocol: effectiveProtocol,
           strategy: addressCount > 1 ? form.strategy : "fifo",
           speedId: normalizedSpeedId,
           ipMaxConn: form.ipMaxConn,
@@ -2165,6 +2305,7 @@ export default function ForwardPage() {
           proxyProtocol: form.proxyProtocolSend,
           proxyProtocolReceive: form.proxyProtocolReceive,
           proxyProtocolSend: form.proxyProtocolSend,
+          trafficLimitGb: parseTrafficLimitGbInput(form.trafficLimitGb).value,
         };
 
         res = await updateForward(updateData);
@@ -2176,6 +2317,7 @@ export default function ForwardPage() {
           inPort: form.inPort,
           inIp: form.inIp || undefined,
           remoteAddr: processedRemoteAddr,
+          protocol: effectiveProtocol,
           strategy: addressCount > 1 ? form.strategy : "fifo",
           speedId: normalizedSpeedId,
           ipMaxConn: form.ipMaxConn,
@@ -2184,6 +2326,7 @@ export default function ForwardPage() {
           proxyProtocol: form.proxyProtocolSend,
           proxyProtocolReceive: form.proxyProtocolReceive,
           proxyProtocolSend: form.proxyProtocolSend,
+          trafficLimitGb: parseTrafficLimitGbInput(form.trafficLimitGb).value,
         };
 
         res = await createForward(createData);
@@ -3554,13 +3697,15 @@ export default function ForwardPage() {
     <AnimatedPage className="space-y-5 px-3 py-6 lg:px-6">
       <ForwardPageToolbar
         busy={loading}
-        description="按实际 GZ 到 IX Tunnel 路径组织转发业务"
+        description="按前置入口到 IX 共享隧道路径组织转发业务"
+        icon={<Network className="h-5 w-5" />}
         title="隧道转发"
         onAddBusiness={() => handleAdd()}
         onAddPath={isAdmin ? openNewForwardGroup : undefined}
         onRefresh={() => void loadData()}
       />
-      {/* 页面头部 */}
+      {/* 页面头部（个人自用模式下隐藏旧版批量/筛选/导入导出栏，不保留空白占位） */}
+      {!PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN && (
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between mb-6 gap-3">
         <div className="flex-1 flex items-center gap-2">
           <Button
@@ -3694,6 +3839,7 @@ export default function ForwardPage() {
           </div>
         </div>
       </div>
+      )}
 
       {batchProgress.active && (
         <div className="mb-4">
@@ -3712,12 +3858,16 @@ export default function ForwardPage() {
         </div>
       )}
 
-      {forwardGroups.some((group) => group.businessCount === 0) && (
+      {forwardGroups.some(
+        (group) =>
+          !forwards.some((item) => item.tunnelId === group.tunnelId) &&
+          tunnels.some((tunnel) => tunnel.id === group.tunnelId),
+      ) && (
         <div className="mb-4 space-y-4">
           {forwardGroups
             .filter(
               (group) =>
-                group.businessCount === 0 &&
+                !forwards.some((item) => item.tunnelId === group.tunnelId) &&
                 tunnels.some((tunnel) => tunnel.id === group.tunnelId),
             )
             .map((group) => {
@@ -3733,6 +3883,8 @@ export default function ForwardPage() {
                   name={group.name}
                   statusColor={group.status === 1 ? "success" : "default"}
                   statusText={group.status === 1 ? "已启用" : "已停用"}
+                  speedtestLabel="链路测速"
+                  onSpeedtest={() => setSpeedtestPair({ src: group.entryNodeId, dst: group.ixNodeId, name: group.name })}
                   onAddBusiness={() => handleAdd(group.tunnelId, group.id)}
                   onDelete={isAdmin ? () => setGroupToDelete(group) : undefined}
                   onEdit={
@@ -3767,23 +3919,25 @@ export default function ForwardPage() {
             return (
               <section
                 key={`unified-group-${group.userId}-${group.userName}`}
-                className="space-y-3"
+                className="space-y-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground">
-                      {group.userName}
+                {!PERSONAL_MODE_LEGACY_FORWARD_UI_HIDDEN && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
+                        {group.userName}
+                      </span>
+                      {isSelfGroup && (
+                        <Chip color="primary" size="sm" variant="flat">
+                          管理员本人
+                        </Chip>
+                      )}
+                    </div>
+                    <span className="text-xs text-default-600">
+                      {groupForwardCount} 条业务
                     </span>
-                    {isSelfGroup && (
-                      <Chip color="primary" size="sm" variant="flat">
-                        管理员本人
-                      </Chip>
-                    )}
                   </div>
-                  <span className="text-xs text-default-600">
-                    {groupForwardCount} 条业务
-                  </span>
-                </div>
+                )}
 
                 <DndContext
                   collisionDetection={pointerWithin}
@@ -3828,6 +3982,13 @@ export default function ForwardPage() {
                             tunnel={tunnel}
                             tunnelDetails={tunnelDetails}
                             wrapperClassName=""
+                            onSpeedtest={() =>
+                              setSpeedtestPair({
+                                src: pageGroup?.entryNodeId || tunnelDetails?.inNodeId?.[0]?.nodeId,
+                                dst: pageGroup?.ixNodeId || tunnelDetails?.outNodeId?.[0]?.nodeId,
+                                name: pageGroup?.name || tunnel.tunnelName,
+                              })
+                            }
                             onAddBusiness={() =>
                               handleAdd(tunnel.tunnelId, pageGroup?.id)
                             }
@@ -3871,6 +4032,11 @@ export default function ForwardPage() {
                                       handleServiceToggle={handleServiceToggle}
                                       health={healthByID.get(forward.id)}
                                       selectedIds={selectedIds}
+                                      sharedIXPort={
+                                        tunnelDetails?.ixPort ||
+                                        tunnelDetails?.outNodeId?.[0]?.port ||
+                                        null
+                                      }
                                       showAddressModal={showAddressModal}
                                       toggleSelect={toggleSelect}
                                     />
@@ -3916,41 +4082,251 @@ export default function ForwardPage() {
                 }))
               }
             />
-            {!groupForm.id && (
-              <Select
-                label="实际 GZ 到 IX 隧道"
-                selectedKeys={
-                  groupForm.tunnelId ? [String(groupForm.tunnelId)] : []
-                }
-                variant="bordered"
-                onSelectionChange={(keys) =>
-                  setGroupForm((current) => ({
-                    ...current,
-                    tunnelId: Number(Array.from(keys)[0] || 0),
-                  }))
-                }
-              >
-                {allTunnels
+            {!groupForm.id && (() => {
+              const realTunnels = allTunnels.filter(
+                (t) =>
+                  t.type === 2 ||
+                  ((t.inNodeId?.length ?? 0) > 0 &&
+                    (t.outNodeId?.length ?? 0) > 0),
+              );
+              const selectedProtocol = (groupForm.protocol || "tcp+udp").toLowerCase().trim();
+              const boundTunnelIds = new Set(
+                forwardGroups
                   .filter(
-                    (tunnel) =>
-                      !forwardGroups.some(
-                        (group) => group.tunnelId === tunnel.id,
-                      ),
+                    (g) =>
+                      (g.protocol || "").toLowerCase().trim() === selectedProtocol,
                   )
-                  .map((tunnel) => (
-                    <SelectItem key={tunnel.id} textValue={tunnel.name}>
-                      {tunnel.name}
-                    </SelectItem>
-                  ))}
+                  .map((g) => g.tunnelId),
+              );
+              const availableTunnels = realTunnels.filter(
+                (t) => !boundTunnelIds.has(t.id),
+              );
+              const formatTunnelOption = (t: Tunnel) => {
+                const entry =
+                  t.entryNodeName ||
+                  nodes.find((n) => n.id === t.inNodeId?.[0]?.nodeId)?.name ||
+                  "前置";
+                const ix =
+                  t.ixNodeName ||
+                  nodes.find((n) => n.id === t.outNodeId?.[0]?.nodeId)?.name ||
+                  "IX";
+                const ip =
+                  t.ixConnectIp || t.outNodeId?.[0]?.connectIp || "";
+                const port = t.ixPort || t.outNodeId?.[0]?.port || 0;
+                const endpoint =
+                  ip && port > 0 ? `${ip}:${port}` : ip || (port > 0 ? `:${port}` : "");
+                return endpoint
+                  ? `${t.name} · ${entry} → ${ix} · ${endpoint}`
+                  : `${t.name} · ${entry} → ${ix}`;
+              };
+              const selectedTunnel = availableTunnels.find(
+                (t) => t.id === groupForm.tunnelId,
+              );
+
+              if (tunnelsLoadError) {
+                return (
+                  <div
+                    className="rounded-xl border border-danger-200 bg-danger-50/70 p-3 text-xs text-danger-800 space-y-2"
+                    data-testid="tunnel-group-load-error"
+                  >
+                    <div className="font-medium">加载真实隧道列表失败</div>
+                    <div>{tunnelsLoadError}</div>
+                    <Button
+                      color="danger"
+                      size="sm"
+                      variant="flat"
+                      onPress={() => void loadData(false)}
+                    >
+                      重新加载隧道列表
+                    </Button>
+                  </div>
+                );
+              }
+
+              if (realTunnels.length === 0) {
+                return (
+                  <div
+                    className="rounded-xl border border-warning-200 bg-warning-50/70 p-3 text-xs text-warning-800 space-y-2"
+                    data-testid="tunnel-group-no-tunnels"
+                  >
+                    <div className="font-medium">当前暂无可用的真实隧道</div>
+                    <div>
+                      请先前往「隧道管理」创建一条前置入口到 IX 中转的真实隧道，再回来创建隧道转发路径分组。
+                    </div>
+                    <Button
+                      color="warning"
+                      size="sm"
+                      variant="flat"
+                      onPress={() => {
+                        setGroupModalOpen(false);
+                        navigate("/tunnel");
+                      }}
+                    >
+                      前往隧道管理创建隧道
+                    </Button>
+                  </div>
+                );
+              }
+
+              if (availableTunnels.length === 0) {
+                return (
+                  <div
+                    className="rounded-xl border border-primary-200 bg-primary-50/60 p-3 text-xs text-primary-900 dark:border-primary-800/50 dark:bg-primary-900/20 dark:text-primary-200 space-y-2"
+                    data-testid="tunnel-group-all-bound"
+                  >
+                    <div className="font-medium">
+                      当前所选协议下，现有 {realTunnels.length} 条真实隧道均已关联业务分组
+                    </div>
+                    <div className="text-default-600 dark:text-default-400">
+                      可切换下方「分组业务协议」在同一真实隧道下创建不同协议分组，或前往「隧道管理」新建真实隧道：
+                    </div>
+                    <ul className="space-y-1 text-default-700 dark:text-default-300">
+                      {realTunnels.map((t) => (
+                        <li key={t.id} className="font-mono text-[11px]">
+                          • {formatTunnelOption(t)}（已关联）
+                        </li>
+                      ))}
+                    </ul>
+                    <Button
+                      color="primary"
+                      size="sm"
+                      variant="flat"
+                      onPress={() => {
+                        setGroupModalOpen(false);
+                        navigate("/tunnel");
+                      }}
+                    >
+                      前往隧道管理新建隧道
+                    </Button>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="space-y-2">
+                  <Select
+                    label="选择已创建的真实隧道"
+                    placeholder="请选择要关联的真实隧道"
+                    selectedKeys={
+                      groupForm.tunnelId ? [String(groupForm.tunnelId)] : []
+                    }
+                    variant="bordered"
+                    onSelectionChange={(keys) => {
+                      const nextId = Number(Array.from(keys)[0] || 0);
+                      const picked = availableTunnels.find(
+                        (t) => t.id === nextId,
+                      );
+                      setGroupForm((current) => ({
+                        ...current,
+                        tunnelId: nextId,
+                        name:
+                          current.name.trim() === "" && picked
+                            ? picked.name
+                            : current.name,
+                      }));
+                    }}
+                  >
+                    {availableTunnels.map((tunnel) => {
+                      const label = formatTunnelOption(tunnel);
+                      return (
+                        <SelectItem key={tunnel.id} textValue={label}>
+                          {label}
+                        </SelectItem>
+                      );
+                    })}
+                  </Select>
+                  {selectedTunnel && (
+                    <div className="rounded-lg border border-divider bg-content2/50 px-3 py-2 text-xs text-default-600 space-y-0.5">
+                      <div>
+                        <span className="text-default-400">路径：</span>
+                        {selectedTunnel.entryNodeName || "前置"} →{" "}
+                        {selectedTunnel.ixNodeName || "IX"}
+                      </div>
+                      <div>
+                        <span className="text-default-400">IX 固定端口：</span>
+                        <span className="font-mono font-medium text-foreground">
+                          {selectedTunnel.ixConnectIp || "-"}:
+                          {selectedTunnel.ixPort ||
+                            selectedTunnel.outNodeId?.[0]?.port ||
+                            "-"}
+                        </span>
+                        <span className="ml-2 text-default-400">
+                          传输：
+                          {(
+                            selectedTunnel.transportProtocol ||
+                            selectedTunnel.protocol ||
+                            "tcp"
+                          ).toUpperCase()}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </ModalBody>
+          <div className="px-6 pb-2">
+            {groupForm.id > 0 && groupForm.businessCount > 0 ? (
+              <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                <div className="font-medium">
+                  分组协议：{(groupForm.protocol || "历史混合").toUpperCase()}（已锁定）
+                </div>
+                <div className="mt-0.5">
+                  当前分组下已有业务，不能直接修改协议。如需使用其他协议，请创建新的分组。
+                </div>
+              </div>
+            ) : (
+              <Select
+                label="分组业务协议"
+                selectedKeys={[groupForm.protocol || "tcp+udp"]}
+                variant="bordered"
+                onSelectionChange={(keys) => {
+                  const nextProtocol = String(Array.from(keys)[0] || "tcp+udp") as "tcp" | "udp" | "tcp+udp";
+                  const normNext = nextProtocol.toLowerCase().trim();
+                  const realTunnels = allTunnels.filter(
+                    (t) =>
+                      t.type === 2 ||
+                      ((t.inNodeId?.length ?? 0) > 0 &&
+                        (t.outNodeId?.length ?? 0) > 0),
+                  );
+                  const nextBound = new Set(
+                    forwardGroups
+                      .filter(
+                        (g) =>
+                          (g.protocol || "").toLowerCase().trim() === normNext,
+                      )
+                      .map((g) => g.tunnelId),
+                  );
+                  const nextAvailable = realTunnels.filter(
+                    (t) => !nextBound.has(t.id),
+                  );
+                  setGroupForm((current) => {
+                    const keepCurrent =
+                      current.id > 0 ||
+                      nextAvailable.some((t) => t.id === current.tunnelId);
+                    return {
+                      ...current,
+                      protocol: nextProtocol,
+                      tunnelId: keepCurrent
+                        ? current.tunnelId
+                        : (nextAvailable[0]?.id ?? 0),
+                    };
+                  });
+                }}
+              >
+                <SelectItem key="tcp">TCP</SelectItem>
+                <SelectItem key="tcp+udp">TCP+UDP</SelectItem>
+                <SelectItem key="udp">UDP</SelectItem>
               </Select>
             )}
-          </ModalBody>
+          </div>
           <ModalFooter>
             <Button variant="light" onPress={() => setGroupModalOpen(false)}>
               取消
             </Button>
             <Button
               color="primary"
+              isDisabled={!groupForm.id && !groupForm.tunnelId}
               isLoading={groupSaving}
               onPress={() => void submitForwardGroup()}
             >
@@ -4001,70 +4377,87 @@ export default function ForwardPage() {
         isOpen={modalOpen}
         placement="center"
         scrollBehavior="inside"
-        size="2xl"
+        size="lg"
         onOpenChange={setModalOpen}
       >
         <ModalContent>
           {(onClose) => (
             <>
-              <ModalHeader className="flex flex-col gap-1">
-                <h2 className="text-xl font-bold">
-                  {isEdit ? "编辑规则" : "新增规则"}
-                </h2>
-                <p className="text-small text-default-500">
-                  {isEdit ? "修改现有规则配置的信息" : "创建新的规则配置"}
-                </p>
+              <ModalHeader>
+                {isEdit ? "编辑隧道业务" : "新增隧道业务"}
               </ModalHeader>
               <ModalBody>
-                <div className="space-y-4 pb-4">
+                <div className="space-y-4 pb-2">
+
+                  {Boolean(groupScopeId) || isEdit ? (() => {
+                    const boundGroup = forwardGroups.find(
+                      (g) => g.id === form.groupId || (!form.groupId && g.tunnelId === form.tunnelId),
+                    );
+                    const boundTunnel = allTunnels.find((t) => t.id === (boundGroup?.tunnelId || form.tunnelId)) || tunnels.find((t) => t.id === (boundGroup?.tunnelId || form.tunnelId));
+                    const fixedPort = (boundTunnel as any)?.outNodeId?.[0]?.port || (boundTunnel as any)?.ixPort || 0;
+                    return (
+                      <div
+                        className="rounded-lg border border-divider bg-default-50/70 px-3 py-2"
+                        data-testid="scoped-tunnel-group"
+                      >
+                        <div className="text-xs text-default-500">当前路径</div>
+                        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-medium text-foreground">
+                            {boundGroup
+                              ? `${boundGroup.name}（${boundGroup.entryNodeName} → ${boundGroup.ixNodeName}）`
+                              : boundTunnel?.name || `隧道 #${form.tunnelId || "-"}`}
+                          </span>
+                          {fixedPort > 0 && (
+                            <span className="rounded-md bg-primary-50 px-2 py-0.5 text-xs font-mono text-primary-700">
+                              固定 IX 端口 :{fixedPort}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })() : (
+                    <Select
+                      errorMessage={errors.groupId || errors.tunnelId}
+                      isInvalid={!!errors.groupId || !!errors.tunnelId}
+                      label="路径分组"
+                      placeholder="请选择所属隧道业务分组"
+                      selectedKeys={form.groupId ? [form.groupId.toString()] : []}
+                      variant="bordered"
+                      onSelectionChange={(keys) => {
+                        const selectedKey = Number(Array.from(keys)[0] || 0);
+                        const selectedGroup = forwardGroups.find(
+                          (group) => group.id === selectedKey,
+                        );
+
+                        if (selectedGroup) {
+                          handleTunnelChange(String(selectedGroup.tunnelId));
+                        }
+                      }}
+                    >
+                      {forwardGroups
+                        .filter((group) =>
+                          tunnels.some((tunnel) => tunnel.id === group.tunnelId),
+                        )
+                        .map((group) => (
+                          <SelectItem key={group.id} textValue={group.name}>
+                            {group.name}（{group.entryNodeName} →{" "}
+                            {group.ixNodeName}）
+                          </SelectItem>
+                        ))}
+                    </Select>
+                  )}
+
                   <Input
                     errorMessage={errors.name}
                     isInvalid={!!errors.name}
-                    label="规则名称"
-                    placeholder="请输入规则名称"
+                    label="业务名称"
+                    placeholder="请输入业务名称"
                     value={form.name}
                     variant="bordered"
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, name: e.target.value }))
                     }
                   />
-
-                  <Select
-                    description={
-                      isEdit
-                        ? "更改隧道将释放原端口并在新隧道分配端口"
-                        : undefined
-                    }
-                    errorMessage={errors.groupId || errors.tunnelId}
-                    isDisabled={Boolean(groupScopeId) && !isEdit}
-                    isInvalid={!!errors.groupId || !!errors.tunnelId}
-                    label="路径分组"
-                    placeholder="请选择实际 GZ 到 IX 路径"
-                    selectedKeys={form.groupId ? [form.groupId.toString()] : []}
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selectedKey = Number(Array.from(keys)[0] || 0);
-                      const selectedGroup = forwardGroups.find(
-                        (group) => group.id === selectedKey,
-                      );
-
-                      if (selectedGroup) {
-                        handleTunnelChange(String(selectedGroup.tunnelId));
-                      }
-                    }}
-                  >
-                    {forwardGroups
-                      .filter((group) =>
-                        tunnels.some((tunnel) => tunnel.id === group.tunnelId),
-                      )
-                      .map((group) => (
-                        <SelectItem key={group.id} textValue={group.name}>
-                          {group.name}（{group.entryNodeName} →{" "}
-                          {group.ixNodeName}）
-                        </SelectItem>
-                      ))}
-                  </Select>
-
                   <Input
                     description={
                       currentTunnelPortRange
@@ -4073,8 +4466,8 @@ export default function ForwardPage() {
                     }
                     errorMessage={errors.inPort}
                     isInvalid={!!errors.inPort}
-                    label="入口端口"
-                    placeholder="留空随机分配高位可用端口"
+                    label="前置入口端口"
+                    placeholder="自动分配"
                     type="number"
                     value={form.inPort !== null ? form.inPort.toString() : ""}
                     variant="bordered"
@@ -4088,74 +4481,107 @@ export default function ForwardPage() {
                     }}
                   />
 
-                  <Select
-                    description={
-                      isCurrentTunnelMultiEntrance
-                        ? "多入口隧道不支持自定义监听IP，使用各节点默认IP"
-                        : "从入口节点IP中选择，留空使用默认"
-                    }
-                    isDisabled={
-                      !form.tunnelId ||
-                      currentTunnelIpOptions.length === 0 ||
-                      isCurrentTunnelMultiEntrance
-                    }
-                    label="监听IP"
-                    placeholder={
-                      isCurrentTunnelMultiEntrance
-                        ? "多入口隧道使用节点默认IP"
-                        : form.tunnelId
-                          ? currentTunnelIpOptions.length > 0
-                            ? "选择入口监听IP"
-                            : "当前隧道入口节点暂无可选IP"
-                          : "请先选择隧道"
-                    }
-                    selectedKeys={[form.inIp || "__default__"]}
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selectedKey = Array.from(keys)[0] as string;
+                  {!isCurrentTunnelMultiEntrance &&
+                    currentTunnelIpOptions.length > 1 && (
+                      <Select
+                        description="仅当入口节点配置多个监听 IP 时需要选择，留空使用默认"
+                        label="监听 IP"
+                        placeholder="选择入口监听 IP"
+                        selectedKeys={[form.inIp || "__default__"]}
+                        variant="bordered"
+                        onSelectionChange={(keys) => {
+                          const selectedKey = Array.from(keys)[0] as string;
 
-                      setInIpTouched(true);
+                          setInIpTouched(true);
 
-                      setForm((prev) => ({
-                        ...prev,
-                        inIp: selectedKey === "__default__" ? "" : selectedKey,
-                      }));
-                    }}
-                  >
-                    <SelectItem key="__default__">默认入口IP</SelectItem>
-                    {currentTunnelIpOptions.map((ip) => (
-                      <SelectItem key={ip}>{ip}</SelectItem>
-                    ))}
-                  </Select>
+                          setForm((prev) => ({
+                            ...prev,
+                            inIp:
+                              selectedKey === "__default__" ? "" : selectedKey,
+                          }));
+                        }}
+                      >
+                        <SelectItem key="__default__">默认入口 IP</SelectItem>
+                        {currentTunnelIpOptions.map((ip) => (
+                          <SelectItem key={ip}>{ip}</SelectItem>
+                        ))}
+                      </Select>
+                    )}
 
                   <LandingTargetFields
-                    allowMultiple
+                    allowMultiple={false}
                     errors={landingErrors}
-                    targets={form.landingTargets}
+                    targets={
+                      form.landingTargets.length > 0
+                        ? form.landingTargets
+                        : [{ host: "", port: "" }]
+                    }
                     onChange={(landingTargets) =>
                       setForm((prev) => ({ ...prev, landingTargets }))
                     }
                   />
-
                   {form.landingTargets.length > 1 && (
-                    <Select
-                      description="多个目标地址的负载均衡策略"
-                      label="负载策略"
-                      placeholder="请选择负载均衡策略"
-                      selectedKeys={[form.strategy]}
-                      variant="bordered"
-                      onSelectionChange={(keys) => {
-                        const selectedKey = Array.from(keys)[0] as string;
-
-                        setForm((prev) => ({ ...prev, strategy: selectedKey }));
-                      }}
-                    >
-                      <SelectItem key="fifo">主备模式 - 自上而下</SelectItem>
-                      <SelectItem key="round">轮询模式 - 依次轮换</SelectItem>
-                      <SelectItem key="rand">随机模式 - 随机选择</SelectItem>
-                      <SelectItem key="hash">哈希模式 - IP哈希</SelectItem>
-                    </Select>
+                    <div className="rounded-lg border border-warning-200 bg-warning-50/70 px-3 py-2 text-xs text-warning-800">
+                      当前规则为历史多落地配置，已保留原有目标以防数据丢失；个人模式新增业务统一采用单落地。
+                    </div>
                   )}
+                  <Input
+                    description="留空或 0 表示不限制；支持小数（如 0.5），按累计上行+下行触发单业务自动暂停"
+                    errorMessage={errors.trafficLimitGb}
+                    isInvalid={!!errors.trafficLimitGb}
+                    label="流量限制（GB）"
+                    placeholder="不限制"
+                    type="number"
+                    value={form.trafficLimitGb}
+                    variant="bordered"
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        trafficLimitGb: e.target.value,
+                      }))
+                    }
+                  />
+
+                  {(() => {
+                    const boundGroup = forwardGroups.find(
+                      (g) => g.id === form.groupId || (!form.groupId && g.tunnelId === form.tunnelId),
+                    );
+                    const lockedProto = boundGroup?.protocol?.trim();
+                    if (lockedProto) {
+                      return (
+                        <div className="rounded-lg border border-default-200 bg-default-50 px-3 py-2 text-xs text-default-600">
+                          <span className="font-medium text-default-700">业务协议：</span>
+                          <span>{lockedProto.toUpperCase()}（沿用所属分组协议，不可在业务内单独更改）</span>
+                        </div>
+                      );
+                    }
+                    return (
+                  <Select
+                    label="协议"
+                    selectedKeys={[form.protocol]}
+                    variant="bordered"
+                    onSelectionChange={(keys) => {
+                      const selectedKey = Array.from(keys)[0] as
+                        | "tcp"
+                        | "udp"
+                        | "tcp+udp"
+                        | undefined;
+
+                      if (selectedKey) {
+                        setForm((prev) => ({ ...prev, protocol: selectedKey }));
+                      }
+                    }}
+                  >
+                    <SelectItem key="tcp">TCP</SelectItem>
+                    <SelectItem key="tcp+udp">TCP+UDP</SelectItem>
+                    <SelectItem key="udp">UDP</SelectItem>
+                  </Select>
+                    );
+                  })()}
+
+                  {/* DX3FV-0185: 个人模式统一单落地，不展示多目标负载均衡策略；历史记录保持原 strategy 字段不覆盖 */}
+                  {/* DX3FV-0186: 个人模式隐藏商业高级设置（最大连接数/每IP连接数/ProxyProtocol/限速策略），编辑提交时保留底层原有字段不覆盖 */}
+                  {Boolean(false) && (
                   <Accordion className="px-0" variant="light">
                     <AccordionItem
                       key="advanced"
@@ -4322,6 +4748,7 @@ export default function ForwardPage() {
                       </div>
                     </AccordionItem>
                   </Accordion>
+                  )}
                 </div>
               </ModalBody>
               <ModalFooter>
@@ -4333,7 +4760,7 @@ export default function ForwardPage() {
                   isLoading={submitLoading}
                   onPress={handleSubmit}
                 >
-                  {isEdit ? "保存修改" : "创建规则"}
+                  {isEdit ? "保存修改" : "创建业务"}
                 </Button>
               </ModalFooter>
             </>
@@ -4903,10 +5330,16 @@ export default function ForwardPage() {
               <ModalBody className="bg-transparent">
                 <DiagnosisResultView
                   businessType="隧道转发"
+                  estimatedLatencyMs={diagnosisResult?.estimatedLatencyMs}
+                  faultLocation={diagnosisResult?.faultLocation}
+                  faultReason={diagnosisResult?.faultReason}
                   items={diagnosisDisplayItems}
                   loading={diagnosisLoading}
                   measuredAt={diagnosisResult?.timestamp}
+                  notApplicableMessage={diagnosisResult?.message}
+                  overallStatus={diagnosisResult?.overallStatus}
                   ruleName={currentDiagnosisForward?.name || "-"}
+                  tcpNotApplicable={Boolean(diagnosisResult?.tcpNotApplicable)}
                   timedOut={diagnosisProgress.timedOut}
                 />
                 {showLegacyDiagnosisLayout &&
@@ -5678,6 +6111,13 @@ export default function ForwardPage() {
 
           setBatchResultModal(EMPTY_BATCH_RESULT_MODAL_STATE);
         }}
+      />
+          <SpeedtestModal
+        initialSourceNodeId={speedtestPair?.src}
+        initialTargetNodeId={speedtestPair?.dst}
+        isOpen={speedtestPair !== null}
+        title={speedtestPair ? `隧道链路测速：${speedtestPair.name}` : "链路测速"}
+        onClose={() => setSpeedtestPair(null)}
       />
     </AnimatedPage>
   );

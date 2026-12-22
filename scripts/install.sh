@@ -11,6 +11,7 @@ INSTALL_STARTED=false
 INSTALL_COMPLETE=false
 CADDY_SITE_CREATED=false
 CADDY_IMPORT_ADDED=false
+ADMIN_ENV_CREATED=false
 
 log() { printf '[dx-3fv] %s\n' "$*"; }
 fail() { printf '[dx-3fv] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -33,11 +34,17 @@ rollback_failed_install() {
       rm -f -- /etc/caddy/conf.d/dx-3fv.caddy
     fi
     if [[ $CADDY_IMPORT_ADDED == true && -f /etc/caddy/Caddyfile.dx3fv-preinstall ]]; then
-      cp -a /etc/caddy/Caddyfile.dx3fv-preinstall /etc/caddy/Caddyfile
+      if cp -a /etc/caddy/Caddyfile.dx3fv-preinstall /etc/caddy/Caddyfile; then
+        rm -f -- /etc/caddy/Caddyfile.dx3fv-preinstall
+      fi
     fi
     systemctl restart caddy >/dev/null 2>&1 || true
+    if [[ $ADMIN_ENV_CREATED == true ]]; then
+      rm -f -- /root/.config/dx-3fv/admin.env
+    fi
     rm -f -- /etc/systemd/system/dx-3fv-panel.service /opt/dx-3fv/current
     rm -rf -- "/opt/dx-3fv/releases/dx-3fv-${SELECTED_VERSION}" /etc/dx-3fv /var/lib/dx-3fv /var/log/dx-3fv
+    rmdir --ignore-fail-on-non-empty /opt/dx-3fv/releases /opt/dx-3fv >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   remove_work_dir
@@ -200,8 +207,17 @@ require_clean_target() {
   if systemctl list-unit-files dx-3fv-panel.service --no-legend 2>/dev/null | grep -q dx-3fv; then
     fail "检测到现有 DX-3FV service；不会覆盖"
   fi
+  if command -v ss >/dev/null 2>&1; then
+    check_required_ports
+  fi
+}
+
+check_required_ports() {
   if ss -H -ltn "sport = :17365" 2>/dev/null | grep -q .; then
     fail "Panel 本地端口 17365 已被占用"
+  fi
+  if ss -H -ltn '( sport = :80 or sport = :443 )' 2>/dev/null | grep -q .; then
+    systemctl is-active --quiet caddy || fail "80/443 已被非 Caddy 服务占用"
   fi
 }
 
@@ -215,10 +231,6 @@ preflight() {
   [[ $(df -Pk /opt 2>/dev/null | awk 'NR==2 {print $4}') -ge 524288 ]] || fail "可用磁盘空间不足 512 MiB"
   [[ $(awk '/MemTotal:/ {print $2}' /proc/meminfo) -ge 524288 ]] || fail "内存不足 512 MiB"
   require_clean_target
-
-  if ss -H -ltn '( sport = :80 or sport = :443 )' 2>/dev/null | grep -q .; then
-    systemctl is-active --quiet caddy || fail "80/443 已被非 Caddy 服务占用"
-  fi
 }
 
 install_dependencies() {
@@ -276,18 +288,33 @@ initialize_admin() {
 
 save_admin_credentials() {
   install -d -m 0700 /root/.config/dx-3fv
-  umask 077
-  {
-    printf 'DX3FV_ADMIN_USERNAME=%q\n' "$ADMIN_USERNAME"
-    printf 'DX3FV_ADMIN_PASSWORD=%q\n' "$ADMIN_PASSWORD"
-  } >/root/.config/dx-3fv/admin.env
+  (
+    umask 077
+    {
+      printf 'DX3FV_ADMIN_USERNAME=%q\n' "$ADMIN_USERNAME"
+      printf 'DX3FV_ADMIN_PASSWORD=%q\n' "$ADMIN_PASSWORD"
+    } >/root/.config/dx-3fv/admin.env
+  )
   chmod 0600 /root/.config/dx-3fv/admin.env
+  ADMIN_ENV_CREATED=true
+}
+
+caddy_domain_configured() {
+  local domain=${1,,} dir=${2:-/etc/caddy} escaped file
+  [[ -d $dir ]] || return 1
+  escaped=$(printf '%s' "$domain" | sed -e 's/[.[\*^$+?(){}|\\]/\\&/g')
+  while IFS= read -r -d '' file; do
+    if sed 's/#.*$//' "$file" | tr '[:upper:]' '[:lower:]' | grep -Eq "(^|[[:space:],])(https?://)?${escaped}(:[0-9]+)?([[:space:],{]|$)"; then
+      return 0
+    fi
+  done < <(find "$dir" -maxdepth 3 -type f \( -name 'Caddyfile' -o -name '*.caddy' \) -print0 2>/dev/null)
+  return 1
 }
 
 configure_caddy() {
   local domain=$1 mode=$2 caddyfile=/etc/caddy/Caddyfile site=/etc/caddy/conf.d/dx-3fv.caddy
   install -d -m 0755 /etc/caddy/conf.d
-  if grep -R -F --include='*.caddy' --include='Caddyfile' "$domain" /etc/caddy 2>/dev/null | grep -q .; then
+  if caddy_domain_configured "$domain" /etc/caddy; then
     fail "Caddy 已存在该域名配置，拒绝覆盖"
   fi
   if ! grep -Fq 'import /etc/caddy/conf.d/*.caddy' "$caddyfile"; then
@@ -354,6 +381,10 @@ main() {
   if $non_interactive; then
     [[ -n ${DX3FV_DOMAIN:-} && -n ${DX3FV_ACME_MODE:-} && -n ${DX3FV_ADMIN_MODE:-} ]] ||
       fail "非交互模式缺少 DX3FV_DOMAIN/DX3FV_ACME_MODE/DX3FV_ADMIN_MODE"
+    if [[ ${DX3FV_ADMIN_MODE,,} == custom ]]; then
+      [[ -n ${DX3FV_ADMIN_USERNAME:-} && -n ${DX3FV_ADMIN_PASSWORD:-} ]] ||
+        fail "非交互 custom 模式必须提供 DX3FV_ADMIN_USERNAME 和 DX3FV_ADMIN_PASSWORD"
+    fi
   fi
 
   artifact_name "$version" >/dev/null || fail "不支持的固定版本: $version"
@@ -364,6 +395,7 @@ main() {
   domain=$(read_domain)
   acme_mode=$(read_acme_mode)
   install_dependencies
+  check_required_ports
   read_admin_credentials
   verify_dns "$domain"
 

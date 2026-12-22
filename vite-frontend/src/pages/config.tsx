@@ -1,6 +1,4 @@
 import type {
-  SystemUpgradeCheckApiData,
-  SystemUpgradeReleaseApiItem,
   SystemUpgradeVersionApiData,
 } from "@/api/types";
 
@@ -10,7 +8,6 @@ import { AnimatePresence, motion } from "framer-motion";
 import toast from "react-hot-toast";
 
 import { useSystemUpgrade } from "@/hooks/use-system-upgrade";
-import { upgradeMessage } from "@/utils/system-upgrade-monitor";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -36,13 +33,12 @@ import {
   updateAnnouncement,
   getStorageSummary,
   getSystemUpgradeVersion,
-  checkSystemUpgrade,
   type AnnouncementData,
 } from "@/api";
 import { BackIcon, SettingsIcon } from "@/components/icons";
 import { ThemeSettings } from "@/components/theme-settings";
 import { isAdmin } from "@/utils/auth";
-import { getCachedConfigs, configCache, updateSiteConfig } from "@/config/site";
+import { getCachedConfigs, configCache, siteConfig, updateSiteConfig } from "@/config/site";
 import {
   DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC,
   MAX_TUNNEL_QUALITY_INTERVAL_SEC,
@@ -53,10 +49,8 @@ import {
 } from "@/config/tunnel-quality";
 import {
   type UpdateReleaseChannel,
-  getAutomaticUpdateCheckEnabled,
+  formatDisplayVersion,
   getUpdateReleaseChannel,
-  setAutomaticUpdateCheckEnabled,
-  setUpdateReleaseChannel,
 } from "@/utils/version-update";
 import {
   convertBrandAssetToPngDataURL,
@@ -333,25 +327,15 @@ export default function ConfigPage() {
   });
   const [announcementLoading, setAnnouncementLoading] = useState(true);
   const [announcementSaving, setAnnouncementSaving] = useState(false);
-  const [updateChannel, setUpdateChannel] = useState<UpdateReleaseChannel>(
+  const [updateChannel] = useState<UpdateReleaseChannel>(
     getUpdateReleaseChannel(),
-  );
-  const [automaticUpdateCheck, setAutomaticUpdateCheck] = useState(
-    getAutomaticUpdateCheckEnabled(),
   );
   const [systemUpgradeInfo, setSystemUpgradeInfo] =
     useState<SystemUpgradeVersionApiData | null>(null);
-  const [systemUpgradeChecking, setSystemUpgradeChecking] = useState(false);
   const upgrade = useSystemUpgrade(isAdmin());
   const systemUpgradeExecuting =
     upgrade.submitting || Boolean(upgrade.job?.active);
-  const [systemUpgradeLoading, setSystemUpgradeLoading] = useState(true);
   const [systemUpgradeModalOpen, setSystemUpgradeModalOpen] = useState(false);
-  const [systemUpgradeReleases, setSystemUpgradeReleases] = useState<
-    SystemUpgradeReleaseApiItem[]
-  >([]);
-  const [systemUpgradeCheckedChannel, setSystemUpgradeCheckedChannel] =
-    useState<UpdateReleaseChannel | null>(null);
   const [systemUpgradeSelectedVersion, setSystemUpgradeSelectedVersion] =
     useState("");
   const [previewLoadFailed, setPreviewLoadFailed] = useState<
@@ -361,32 +345,14 @@ export default function ConfigPage() {
     Partial<Record<BrandPreviewKey, boolean>>
   >({});
   const [storageSummary, setStorageSummary] = useState("加载中...");
-  const systemUpgradeReleasesMatchChannel =
-    systemUpgradeCheckedChannel === updateChannel;
-  const systemUpgradeHasConfirmedUpdate = Boolean(
-    systemUpgradeInfo?.hasUpdate &&
-      systemUpgradeReleasesMatchChannel &&
-      systemUpgradeReleases.length > 0,
-  );
   const canTriggerSystemUpgrade = Boolean(
-    !systemUpgradeLoading &&
-      !systemUpgradeChecking &&
       !upgrade.blocked &&
       systemUpgradeInfo?.capability.capable === true,
-  );
-  const canOpenSystemUpgradeModal = Boolean(
-    systemUpgradeInfo?.capability.capable &&
-      systemUpgradeHasConfirmedUpdate &&
-      !systemUpgradeLoading &&
-      !systemUpgradeChecking &&
-      !upgrade.blocked,
   );
 
   useEffect(() => {
     if (upgrade.job?.stage !== "succeeded" || upgrade.uncertain) return;
-    setSystemUpgradeReleases([]);
-    setSystemUpgradeCheckedChannel(null);
-    setSystemUpgradeSelectedVersion("");
+            setSystemUpgradeSelectedVersion("");
     setSystemUpgradeInfo((previous) =>
       previous
         ? {
@@ -477,8 +443,7 @@ export default function ConfigPage() {
   };
 
   const loadSystemUpgradeInfo = async (channel = updateChannel) => {
-    setSystemUpgradeLoading(true);
-    try {
+        try {
       const response = await getSystemUpgradeVersion();
 
       if (response.code === 0 && response.data) {
@@ -498,8 +463,7 @@ export default function ConfigPage() {
     } catch {
       setSystemUpgradeInfo(null);
     } finally {
-      setSystemUpgradeLoading(false);
-    }
+          }
   };
 
   useEffect(() => {
@@ -542,80 +506,6 @@ export default function ConfigPage() {
     } finally {
       setAnnouncementSaving(false);
     }
-  };
-
-  const handleUpdateChannelChange = (channel: UpdateReleaseChannel) => {
-    setUpdateChannel(channel);
-    setUpdateReleaseChannel(channel);
-    setSystemUpgradeSelectedVersion("");
-    setSystemUpgradeReleases([]);
-    setSystemUpgradeCheckedChannel(null);
-    void loadSystemUpgradeInfo(channel);
-    toast.success(
-      `更新通道已切换为${channel === "stable" ? "稳定版" : "开发版"}`,
-    );
-  };
-
-  const handleAutomaticUpdateCheckChange = (enabled: boolean) => {
-    setAutomaticUpdateCheck(enabled);
-    setAutomaticUpdateCheckEnabled(enabled);
-    toast.success(enabled ? "已开启自动检查更新" : "已关闭自动检查更新");
-  };
-
-  const handleCheckSystemUpgrade = async () => {
-    const channel = updateChannel;
-
-    setSystemUpgradeChecking(true);
-    try {
-      const response = await checkSystemUpgrade(channel);
-
-      if (response.code === 0 && response.data) {
-        const data = response.data as SystemUpgradeCheckApiData;
-
-        setSystemUpgradeInfo(data);
-        setSystemUpgradeReleases(data.releases || []);
-        setSystemUpgradeCheckedChannel(channel);
-        setSystemUpgradeSelectedVersion("");
-        if (data.latestVersion && !data.hasUpdate) {
-          toast.success("当前已是最新版本");
-
-          return false;
-        }
-        toast.success(
-          data.latestVersion
-            ? `已检查到最新版本 ${data.latestVersion}`
-            : "未获取到可用版本",
-        );
-
-        return Boolean(
-          data.capability.capable && data.hasUpdate && data.releases?.length,
-        );
-      } else {
-        setSystemUpgradeReleases([]);
-        setSystemUpgradeCheckedChannel(null);
-        toast.error(response.msg || "检查更新失败");
-      }
-    } catch {
-      setSystemUpgradeReleases([]);
-      setSystemUpgradeCheckedChannel(null);
-      toast.error("检查更新失败，请重试");
-    } finally {
-      setSystemUpgradeChecking(false);
-    }
-
-    return false;
-  };
-
-  const handleOpenSystemUpgradeModal = async () => {
-    if (upgrade.blocked) return;
-    if (!canOpenSystemUpgradeModal) {
-      const checked = await handleCheckSystemUpgrade();
-
-      if (!checked) {
-        return;
-      }
-    }
-    setSystemUpgradeModalOpen(true);
   };
 
   const handleConfirmSystemUpgrade = async () => {
@@ -1477,6 +1367,8 @@ export default function ConfigPage() {
         </div>
       </div>
 
+      {/* DX3FV-0158: 个人自用模式隐藏商业版授权卡片 */}
+      {false && (
       <Card className="shadow-md mb-6">
         <CardHeader className="pb-6">
           <div className="flex items-center w-full">
@@ -1558,6 +1450,8 @@ export default function ConfigPage() {
         </CardBody>
       </Card>
 
+      )}
+
       <Card className="shadow-md">
         <CardHeader className="pb-6">
           <div className="flex items-center w-full">
@@ -1612,58 +1506,6 @@ export default function ConfigPage() {
           <div className="space-y-3">
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                更新通道
-              </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                稳定版仅匹配纯数字版本；开发版仅匹配包含 alpha / beta / rc
-                的版本。
-              </p>
-            </div>
-
-            <Select
-              aria-label="更新通道"
-              selectedKeys={[updateChannel]}
-              size="md"
-              variant="bordered"
-              onSelectionChange={(keys) => {
-                const selected =
-                  (Array.from(keys)[0] as UpdateReleaseChannel) || "stable";
-
-                handleUpdateChannelChange(selected);
-              }}
-            >
-              <SelectItem key="stable" description="仅纯数字版本，如 2.1.4">
-                稳定版
-              </SelectItem>
-              <SelectItem
-                key="dev"
-                description="仅 alpha / beta / rc 关键字版本"
-              >
-                开发版
-              </SelectItem>
-            </Select>
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-divider px-4 py-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  自动检查更新
-                </p>
-                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  默认关闭。开启后只检查并提示，不会自动下载或安装。
-                </p>
-              </div>
-              <Switch
-                aria-label="自动检查更新"
-                isSelected={automaticUpdateCheck}
-                onValueChange={handleAutomaticUpdateCheckChange}
-              />
-            </div>
-          </div>
-
-          <Divider className="my-2" />
-
-          <div className="space-y-3">
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
                 数据库占用
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -1677,251 +1519,22 @@ export default function ConfigPage() {
 
           <Divider className="my-2" />
 
-          <div className="space-y-4 rounded-xl border border-divider bg-default-50/60 p-4 dark:bg-default-100/10">
+          <div className="space-y-3 rounded-xl border border-divider bg-default-50/60 p-4 dark:bg-default-100/10">
             <div className="space-y-1">
               <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                面板自升级
+                当前版本信息
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                手动检查 DX-3FV 正式发布。原生部署升级使用 Release
-                内的校验脚本，不会从页面自动下载或安装。
+                仅展示本地运行版本，不向 GitHub 自动轮询更新；面板升级与回滚统一通过服务器脚本执行。
               </p>
             </div>
-
-            <div
-              aria-live="polite"
-              className="space-y-2 rounded-lg border border-divider bg-background p-4 text-sm"
-            >
-              <p className="font-medium">
-                {upgrade.submitting
-                  ? "正在提交升级任务..."
-                  : upgrade.job
-                    ? {
-                        preparing: "正在准备升级",
-                        pulling: "正在拉取镜像",
-                        applying: "正在应用升级",
-                        restarting: "正在重启服务",
-                        verifying: "正在验证运行版本",
-                        succeeded: "升级完成，运行版本已验证",
-                        failed: "升级失败",
-                        recovery_required: "升级中断，需要人工恢复",
-                      }[upgrade.job.stage] || "升级状态待确认"
-                    : upgrade.checking
-                      ? "正在恢复升级状态..."
-                      : upgrade.uncertain
-                        ? "升级状态待确认"
-                        : "暂无升级任务"}
-              </p>
-              {upgrade.job && (
-                <>
-                  <p className="break-words text-default-600">
-                    目标版本：{upgrade.job.targetVersion}
-                  </p>
-                  {upgrade.job.message && (
-                    <p className="break-words text-default-600">
-                      {upgradeMessage(upgrade.job.message)}
-                    </p>
-                  )}
-                  {upgrade.job.active && (
-                    <p className="text-default-500">
-                      升级期间请勿重复操作。后端重启可能短暂断开连接，本页面会自动重新连接并验证结果。
-                    </p>
-                  )}
-                  {upgrade.job.stage === "succeeded" && !upgrade.uncertain && (
-                    <p className="text-success">
-                      后端已验证运行版本 {upgrade.currentVersion}
-                      。请刷新页面以加载新版前端。
-                    </p>
-                  )}
-                  {(upgrade.job.requiresRecovery ||
-                    upgrade.job.stage === "recovery_required") && (
-                    <p className="text-danger">
-                      已阻止再次升级。请联系服务器管理员检查升级辅助容器日志和部署目录中的备份，确认服务与数据库状态后按部署文档恢复；不要删除备份或反复触发升级。
-                    </p>
-                  )}
-                  {upgrade.job.stage === "failed" && (
-                    <p className="text-danger">
-                      请先排查失败原因，再检查更新并重试。
-                    </p>
-                  )}
-                </>
-              )}
-              {upgrade.uncertain && !upgrade.checking && (
-                <p className="text-warning">
-                  暂时无法确认升级结果，可能正在重启或连接已中断。这不代表升级失败，请勿重复提交。
-                </p>
-              )}
-              {upgrade.paused && (
-                <p className="text-warning">
-                  自动查询已暂停，任务可能仍在运行。请检查服务连接后点击“重新查询状态”；不会重新发起升级。
-                </p>
-              )}
-              {upgrade.notice && (
-                <p className="text-danger">{upgrade.notice}</p>
-              )}
-              <Button
-                isDisabled={upgrade.checking || upgrade.submitting}
-                size="sm"
-                variant="flat"
-                onPress={upgrade.refresh}
-              >
-                重新查询状态
-              </Button>
-            </div>
-
-            {systemUpgradeLoading ? (
-              <div className="flex items-center gap-2 rounded-lg border border-divider bg-background px-4 py-3 text-sm text-default-500">
-                <Spinner size="sm" />
-                正在加载升级状态...
-              </div>
-            ) : (
-              <div className="space-y-4 rounded-lg border border-divider bg-background px-4 py-4 text-sm text-default-700 dark:text-default-300">
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div>
-                    <p className="text-xs text-default-500">当前版本</p>
-                    <p className="mt-1 font-medium">
-                      {upgrade.currentVersion ||
-                        systemUpgradeInfo?.currentVersion ||
-                        "未获取到版本信息"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-default-500">最新版本</p>
-                    <p className="mt-1 font-medium">
-                      {systemUpgradeInfo?.latestVersion || "尚未手动检查"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-default-500">当前通道</p>
-                    <p className="mt-1 font-medium">
-                      {systemUpgradeInfo?.channel === "dev"
-                        ? "开发版"
-                        : systemUpgradeInfo?.channel === "stable"
-                          ? "稳定版"
-                          : updateChannel === "dev"
-                            ? "开发版"
-                            : "稳定版"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-default-500">升级能力</p>
-                    <p className="mt-1 font-medium">
-                      {systemUpgradeInfo?.capability.capable
-                        ? "可升级"
-                        : "当前不可升级"}
-                    </p>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="text-xs text-default-500">唯一更新源</p>
-                  <p className="mt-1 break-all font-medium">
-                    {systemUpgradeInfo?.repository || "torr9522/dx-3fv"}
-                  </p>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div>
-                    <p className="text-xs text-default-500">部署目录</p>
-                    <p className="mt-1 break-all font-medium">
-                      {systemUpgradeInfo?.capability.deployDir ||
-                        "未获取到部署目录"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-default-500">后端容器</p>
-                    <p className="mt-1 break-all font-medium">
-                      {systemUpgradeInfo?.capability.backendContainer ||
-                        "未获取到容器信息"}
-                    </p>
-                  </div>
-                </div>
-
-                {!systemUpgradeInfo?.capability.capable && (
-                  <div className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
-                    <p className="text-xs font-medium">当前无法升级</p>
-                    <ul className="mt-2 list-disc space-y-1 pl-4 text-xs">
-                      {(systemUpgradeInfo?.capability.reasons?.length
-                        ? systemUpgradeInfo.capability.reasons
-                        : ["暂未获取到不可升级原因"]
-                      ).map((reason) => (
-                        <li key={reason}>{reason}</li>
-                      ))}
-                    </ul>
-                  </div>
+            <div className="rounded-lg border border-divider bg-background/80 px-3 py-2.5">
+              <p className="text-xs text-default-500">面板本地版本</p>
+              <p className="mt-1 text-sm font-semibold text-default-800 dark:text-default-200">
+                {formatDisplayVersion(
+                  systemUpgradeInfo?.currentVersion || siteConfig.version,
                 )}
-
-                <div className="space-y-3">
-                  <div className="flex flex-col gap-1">
-                    <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      可用发布版本
-                    </p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      选择指定版本后执行升级；留空则使用当前通道下最新可用版本。
-                    </p>
-                  </div>
-
-                  <Select
-                    aria-label="目标版本"
-                    isDisabled={
-                      !systemUpgradeReleasesMatchChannel ||
-                      systemUpgradeReleases.length === 0 ||
-                      systemUpgradeExecuting
-                    }
-                    placeholder={
-                      systemUpgradeReleasesMatchChannel &&
-                      systemUpgradeReleases.length > 0
-                        ? "留空时自动选择最新版本"
-                        : "请先检查当前通道更新"
-                    }
-                    selectedKeys={
-                      systemUpgradeSelectedVersion
-                        ? [systemUpgradeSelectedVersion]
-                        : []
-                    }
-                    size="md"
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selected = Array.from(keys)[0] as
-                        | string
-                        | undefined;
-
-                      setSystemUpgradeSelectedVersion(selected || "");
-                    }}
-                  >
-                    {(systemUpgradeReleasesMatchChannel
-                      ? systemUpgradeReleases
-                      : []
-                    ).map((release) => (
-                      <SelectItem
-                        key={release.version}
-                        description={release.publishedAt || "暂无发布时间"}
-                      >
-                        {release.name || release.version}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:justify-end">
-              <Button
-                isDisabled={upgrade.blocked}
-                isLoading={systemUpgradeChecking}
-                variant="flat"
-                onPress={handleCheckSystemUpgrade}
-              >
-                检查更新
-              </Button>
-              <Button
-                color="primary"
-                isDisabled={!canTriggerSystemUpgrade}
-                isLoading={systemUpgradeExecuting}
-                onPress={handleOpenSystemUpgradeModal}
-              >
-                确认升级
-              </Button>
+              </p>
             </div>
           </div>
 
@@ -1955,6 +1568,8 @@ export default function ConfigPage() {
         </Card>
       )}
 
+      {/* DX3FV-0158: 个人自用模式隐藏多用户公告管理卡片 */}
+      {false && (
       <Card className="mt-6 shadow-md">
         <CardHeader className="pb-6">
           <div className="flex justify-between items-center w-full">
@@ -2024,6 +1639,8 @@ export default function ConfigPage() {
         </CardBody>
       </Card>
 
+
+      )}
       {/* 备份与恢复 */}
       <Card className="mt-6 shadow-md">
         <CardHeader className="pb-6">

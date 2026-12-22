@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -35,24 +36,39 @@ type connWrap struct {
 	mu   sync.Mutex
 }
 
+const nodeSessionTouchThrottle = 15 * time.Second
+
+const realtimeClientSendQueueSize = 64
+
+type outboundBroadcast struct {
+	payload  []byte
+	critical bool
+}
+
 type nodeSession struct {
-	nodeID     int64
-	generation int64
-	secret     string
-	conn       *connWrap
-	crypto     *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	nodeID      int64
+	generation  int64
+	secret      string
+	conn        *connWrap
+	crypto      *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	lastTouchMs atomic.Int64
+	lastRecvMs  atomic.Int64
 }
 
 type adminSession struct {
 	userID int64
 	claims auth.Claims
 	conn   *connWrap
+	send   chan outboundBroadcast
+	done   chan struct{}
 }
 
 type monitorSession struct {
 	userID int64
 	claims auth.Claims
 	conn   *connWrap
+	send   chan outboundBroadcast
+	done   chan struct{}
 }
 
 type commandResponse struct {
@@ -64,8 +80,9 @@ type commandResponse struct {
 }
 
 type pendingRequest struct {
-	nodeID int64
-	ch     chan CommandResult
+	nodeID     int64
+	generation int64
+	ch         chan CommandResult
 }
 
 const (
@@ -86,7 +103,8 @@ type Server struct {
 	jwtSecret        string
 	upgrader         websocket.Upgrader
 	onNodeOnline     func(nodeID int64)
-	onNodeOffline    func(nodeID int64)
+	onNodeOffline       func(nodeID int64)
+	onSpeedtestProgress func(nodeID int64, data json.RawMessage)
 	onNodeMetric     func(nodeID int64, info SystemInfo)
 	getUserAuthState func(userID int64) (*auth.UserAuthState, error)
 
@@ -97,6 +115,7 @@ type Server struct {
 	nodes           map[int64]*nodeSession
 	byConn          map[*websocket.Conn]*nodeSession
 	pending         map[string]pendingRequest
+	requestSeq      atomic.Uint64
 }
 
 type SystemInfo struct {
@@ -121,6 +140,15 @@ func (s *Server) SetNodeOnlineHook(fn func(nodeID int64)) {
 	}
 	s.mu.Lock()
 	s.onNodeOnline = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) SetSpeedtestProgressHook(fn func(nodeID int64, data json.RawMessage)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onSpeedtestProgress = fn
 	s.mu.Unlock()
 }
 
@@ -222,8 +250,14 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 	done := make(chan struct{})
-	session := &adminSession{userID: userID, claims: claims, conn: cw}
-	go startKeepalive(cw, done, func() bool {
+	session := &adminSession{
+		userID: userID,
+		claims: claims,
+		conn:   cw,
+		send:   make(chan outboundBroadcast, realtimeClientSendQueueSize),
+		done:   done,
+	}
+	go runRealtimeClientWriter(cw, session.send, done, func() bool {
 		return s.validateAdminSession(session.userID, session.claims)
 	})
 
@@ -257,8 +291,14 @@ func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request, userID in
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 	done := make(chan struct{})
-	session := &monitorSession{userID: userID, claims: claims, conn: cw}
-	go startKeepalive(cw, done, func() bool {
+	session := &monitorSession{
+		userID: userID,
+		claims: claims,
+		conn:   cw,
+		send:   make(chan outboundBroadcast, realtimeClientSendQueueSize),
+		done:   done,
+	}
+	go runRealtimeClientWriter(cw, session.send, done, func() bool {
 		return s.validateMonitorSession(session.userID, session.claims)
 	})
 
@@ -301,14 +341,17 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		deadlineErr := conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		go func() { _, _ = s.repo.TouchNodeSession(nodeID, generation, time.Now().UnixMilli()) }()
+		s.recordNodeRecvActivity(nodeID, generation)
+		s.touchNodeSessionThrottled(nodeID, generation)
 		return deadlineErr
 	})
 	done := make(chan struct{})
 	go startKeepalive(cw, done, nil)
 
+	var replacedGen int64
 	s.mu.Lock()
 	if old, ok := s.nodes[nodeID]; ok {
+		replacedGen = old.generation
 		_ = old.conn.conn.Close()
 		delete(s.byConn, old.conn.conn)
 	}
@@ -318,11 +361,27 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
 	ns := &nodeSession{nodeID: nodeID, generation: generation, secret: secret, conn: cw, crypto: nodeCrypto}
+	nowInitMs := time.Now().UnixMilli()
+	ns.lastTouchMs.Store(nowInitMs)
+	ns.lastRecvMs.Store(nowInitMs)
 	s.nodes[nodeID] = ns
 	s.byConn[conn] = ns
 	s.mu.Unlock()
 	s.nodeLifecycleMu.Unlock()
+	if replacedGen > 0 {
+		s.failPendingForNodeGeneration(nodeID, replacedGen, "节点连接已重建")
+	}
 
+	nowMs := time.Now().UnixMilli()
+	recoveredCount, _ := s.repo.MarkNodeEventsRecovered(nodeID, []string{"node_disconnected", "node_offline", "node_timeout"}, nowMs)
+	if recoveredCount > 0 {
+		_ = s.repo.RecordNodeEvent(nodeID, "node_reconnected", "info", "连接恢复", "节点已重新连接，管理通信恢复正常。", "version="+strings.TrimSpace(version), nowMs)
+	} else {
+		_ = s.repo.RecordNodeEvent(nodeID, "node_connected", "info", "节点上线", "节点已建立管理连接并进入在线状态。", "version="+strings.TrimSpace(version), nowMs)
+	}
+	if peerIP := extractClientPeerIP(r); peerIP != "" {
+		_ = s.repo.UpdateNodeEgressIP(nodeID, peerIP)
+	}
 	s.broadcastStatus(nodeID, 1)
 
 	s.mu.RLock()
@@ -347,8 +406,16 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		s.mu.Unlock()
 		if needOfflineBroadcast {
 			s.failPendingForNode(nodeID, "节点连接已断开")
-			accepted, _ := s.repo.EndNodeSession(nodeID, generation, time.Now().UnixMilli(), disconnectState, disconnectReason)
+			disconnectNow := time.Now().UnixMilli()
+			accepted, _ := s.repo.EndNodeSession(nodeID, generation, disconnectNow, disconnectState, disconnectReason)
 			if accepted {
+				evtType := "node_disconnected"
+				evtTitle := "连接中断"
+				if disconnectState == "timeout" {
+					evtType = "node_timeout"
+					evtTitle = "连接超时"
+				}
+				_ = s.repo.RecordNodeEvent(nodeID, evtType, "error", evtTitle, repo.FormatNodeErrorChinese(disconnectReason), disconnectReason, disconnectNow)
 				s.broadcastStatus(nodeID, 0)
 				s.mu.RLock()
 				offlineHook := s.onNodeOffline
@@ -370,16 +437,32 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 			}
 			return
 		}
-		go func() { _, _ = s.repo.TouchNodeSession(nodeID, generation, time.Now().UnixMilli()) }()
+		ns.lastRecvMs.Store(time.Now().UnixMilli())
+		s.touchNodeSessionThrottled(nodeID, generation)
 
 		msg := decryptIfNeeded(payload, ns.crypto, secret)
-		s.tryResolvePending(nodeID, msg)
+		if s.tryResolvePending(nodeID, msg) {
+			continue
+		}
 
 		var parsed struct {
 			Type string `json:"type"`
 		}
 		if json.Unmarshal([]byte(msg), &parsed) == nil && parsed.Type != "" {
 			switch parsed.Type {
+			case "speedtest_progress":
+				var envelope struct {
+					Data json.RawMessage `json:"data"`
+				}
+				if err := json.Unmarshal([]byte(msg), &envelope); err == nil && len(envelope.Data) > 0 {
+					s.mu.RLock()
+					onST := s.onSpeedtestProgress
+					s.mu.RUnlock()
+					if onST != nil {
+						onST(nodeID, envelope.Data)
+					}
+				}
+				continue
 			case "metric":
 				// Agent 新版指标消息：{type:"metric", data:{...}}
 				var envelope struct {
@@ -468,6 +551,17 @@ func looksLikeSystemInfoMessage(msg string) bool {
 	return false
 }
 
+// IsNodeOnline reports whether the node currently holds an active WebSocket session.
+func (s *Server) IsNodeOnline(nodeID int64) bool {
+	if s == nil || nodeID <= 0 {
+		return false
+	}
+	s.mu.RLock()
+	ns, ok := s.nodes[nodeID]
+	s.mu.RUnlock()
+	return ok && ns != nil && ns.conn != nil && ns.conn.conn != nil
+}
+
 func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, timeout time.Duration) (CommandResult, error) {
 	if s == nil {
 		return CommandResult{}, errors.New("server not initialized")
@@ -486,11 +580,11 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 		return CommandResult{}, errors.New("节点不在线")
 	}
 
-	requestID := fmt.Sprintf("%d_%d", nodeID, time.Now().UnixNano())
+	requestID := fmt.Sprintf("%d_%d_%d", nodeID, time.Now().UnixNano(), s.requestSeq.Add(1))
 	ch := make(chan CommandResult, 1)
 
 	s.mu.Lock()
-	s.pending[requestID] = pendingRequest{nodeID: nodeID, ch: ch}
+	s.pending[requestID] = pendingRequest{nodeID: nodeID, generation: ns.generation, ch: ch}
 	s.mu.Unlock()
 
 	cleanup := func() {
@@ -556,22 +650,22 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 	}
 }
 
-func (s *Server) tryResolvePending(nodeID int64, message string) {
+func (s *Server) tryResolvePending(nodeID int64, message string) bool {
 	if s == nil || strings.TrimSpace(message) == "" {
-		return
+		return false
 	}
 
 	// 快速短路：指标消息永远不含 requestId，跳过完整 JSON 解析
 	if !strings.Contains(message, "\"requestId\"") {
-		return
+		return false
 	}
 
 	var resp commandResponse
 	if err := json.Unmarshal([]byte(message), &resp); err != nil {
-		return
+		return false
 	}
 	if strings.TrimSpace(resp.RequestID) == "" {
-		return
+		return false
 	}
 
 	s.mu.Lock()
@@ -581,7 +675,7 @@ func (s *Server) tryResolvePending(nodeID int64, message string) {
 	}
 	s.mu.Unlock()
 	if !ok {
-		return
+		return strings.HasSuffix(resp.Type, "Response")
 	}
 	if p.nodeID != nodeID {
 		select {
@@ -589,7 +683,7 @@ func (s *Server) tryResolvePending(nodeID int64, message string) {
 		default:
 		}
 		close(p.ch)
-		return
+		return true
 	}
 
 	result := CommandResult{
@@ -609,6 +703,40 @@ func (s *Server) tryResolvePending(nodeID int64, message string) {
 	default:
 	}
 	close(p.ch)
+	return true
+}
+
+func (s *Server) recordNodeRecvActivity(nodeID, generation int64) {
+	if s == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns != nil && ns.generation == generation {
+		ns.lastRecvMs.Store(time.Now().UnixMilli())
+	}
+}
+
+func (s *Server) NodeLastActivityAge(nodeID int64) (time.Duration, bool) {
+	if s == nil || nodeID <= 0 {
+		return 0, false
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns == nil {
+		return 0, false
+	}
+	lastMs := ns.lastRecvMs.Load()
+	if lastMs <= 0 {
+		return 0, true
+	}
+	age := time.Since(time.UnixMilli(lastMs))
+	if age < 0 {
+		age = 0
+	}
+	return age, true
 }
 
 func (s *Server) failPendingForNode(nodeID int64, message string) {
@@ -641,6 +769,54 @@ func (s *Server) failPendingForNode(nodeID int64, message string) {
 	}
 }
 
+func (s *Server) touchNodeSessionThrottled(nodeID, generation int64) {
+	if s == nil || s.repo == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns == nil || ns.generation != generation {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	last := ns.lastTouchMs.Load()
+	if nowMs-last < nodeSessionTouchThrottle.Milliseconds() {
+		return
+	}
+	if !ns.lastTouchMs.CompareAndSwap(last, nowMs) {
+		return
+	}
+	go func() { _, _ = s.repo.TouchNodeSession(nodeID, generation, nowMs) }()
+}
+
+func (s *Server) failPendingForNodeGeneration(nodeID, generation int64, message string) {
+	if s == nil {
+		return
+	}
+	type pair struct {
+		id string
+		pr pendingRequest
+	}
+	items := make([]pair, 0)
+	s.mu.Lock()
+	for id, pr := range s.pending {
+		if pr.nodeID != nodeID || pr.generation != generation {
+			continue
+		}
+		items = append(items, pair{id: id, pr: pr})
+		delete(s.pending, id)
+	}
+	s.mu.Unlock()
+	for _, item := range items {
+		select {
+		case item.pr.ch <- CommandResult{Success: false, Message: message}:
+		default:
+		}
+		close(item.pr.ch)
+	}
+}
+
 func (s *Server) broadcastStatus(nodeID int64, status int) {
 	payload := map[string]interface{}{
 		"id":   strconv.FormatInt(nodeID, 10),
@@ -648,22 +824,50 @@ func (s *Server) broadcastStatus(nodeID int64, status int) {
 		"data": status,
 	}
 	raw, _ := json.Marshal(payload)
-	s.broadcastToRealtime(string(raw))
+	s.broadcastToRealtime(raw, true)
 }
 
 func (s *Server) broadcastInfo(nodeID int64, data string) {
 	payload := broadcastMessage{ID: nodeID, Type: "info", Data: data}
 	raw, _ := json.Marshal(payload)
-	s.broadcastToRealtime(string(raw))
+	s.broadcastToRealtime(raw, false)
 }
 
 func (s *Server) broadcastTyped(nodeID int64, msgType string, data string) {
 	payload := broadcastMessage{ID: nodeID, Type: msgType, Data: data}
 	raw, _ := json.Marshal(payload)
-	s.broadcastToRealtime(string(raw))
+	critical := msgType == "status" || msgType == "upgrade_progress"
+	s.broadcastToRealtime(raw, critical)
 }
 
-func (s *Server) broadcastToRealtime(message string) {
+func enqueueRealtimeBroadcast(ch chan outboundBroadcast, done <-chan struct{}, conn *connWrap, item outboundBroadcast) {
+	if ch == nil {
+		return
+	}
+	select {
+	case <-done:
+		return
+	default:
+	}
+	select {
+	case ch <- item:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	default:
+	}
+	select {
+	case ch <- item:
+	default:
+		if item.critical && conn != nil && conn.conn != nil {
+			_ = conn.conn.Close()
+		}
+	}
+}
+
+func (s *Server) broadcastToRealtime(raw []byte, critical bool) {
 	s.mu.RLock()
 	admins := make([]*adminSession, 0, len(s.admins))
 	for c := range s.admins {
@@ -675,22 +879,58 @@ func (s *Server) broadcastToRealtime(message string) {
 	}
 	s.mu.RUnlock()
 
+	item := outboundBroadcast{payload: raw, critical: critical}
 	for _, c := range admins {
-		if c == nil || c.conn == nil || c.conn.conn == nil {
+		if c == nil {
 			continue
 		}
-		err := writeWSMessage(c.conn, websocket.TextMessage, []byte(message))
-		if err != nil {
-			log.Printf("websocket broadcast failed: %v", err)
+		if c.send != nil {
+			enqueueRealtimeBroadcast(c.send, c.done, c.conn, item)
+		} else if c.conn != nil && c.conn.conn != nil {
+			if err := writeWSMessage(c.conn, websocket.TextMessage, raw); err != nil {
+				log.Printf("websocket broadcast failed: %v", err)
+			}
 		}
 	}
 	for _, c := range monitors {
-		if c == nil || c.conn == nil || c.conn.conn == nil {
+		if c == nil {
 			continue
 		}
-		err := writeWSMessage(c.conn, websocket.TextMessage, []byte(message))
-		if err != nil {
-			log.Printf("websocket broadcast failed: %v", err)
+		if c.send != nil {
+			enqueueRealtimeBroadcast(c.send, c.done, c.conn, item)
+		} else if c.conn != nil && c.conn.conn != nil {
+			if err := writeWSMessage(c.conn, websocket.TextMessage, raw); err != nil {
+				log.Printf("websocket broadcast failed: %v", err)
+			}
+		}
+	}
+}
+
+func runRealtimeClientWriter(cw *connWrap, send <-chan outboundBroadcast, done <-chan struct{}, validate func() bool) {
+	if cw == nil || cw.conn == nil {
+		return
+	}
+	ticker := time.NewTicker(wsPingPeriod)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case item := <-send:
+			if err := writeWSMessage(cw, websocket.TextMessage, item.payload); err != nil {
+				_ = cw.conn.Close()
+				return
+			}
+		case <-ticker.C:
+			if validate != nil && !validate() {
+				_ = cw.conn.Close()
+				return
+			}
+			if err := writeWSMessage(cw, websocket.PingMessage, nil); err != nil {
+				_ = cw.conn.Close()
+				return
+			}
 		}
 	}
 }
@@ -801,4 +1041,27 @@ func startKeepalive(cw *connWrap, done <-chan struct{}, validate func() bool) {
 			}
 		}
 	}
+}
+
+
+func extractClientPeerIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+		val := strings.TrimSpace(r.Header.Get(h))
+		if val != "" {
+			if idx := strings.Index(val, ","); idx > 0 {
+				val = strings.TrimSpace(val[:idx])
+			}
+			if val != "" {
+				return val
+			}
+		}
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if idx := strings.LastIndex(host, ":"); idx > 0 {
+		host = host[:idx]
+	}
+	return strings.Trim(host, "[]")
 }

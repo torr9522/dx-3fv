@@ -81,5 +81,4 @@ func (h *Handler) recordTunnelMetricsFromForwardBatch(nodeID int64, forwardDelta
 		log.Printf("monitoring write failed op=tunnel_metric.upsert_buckets node_id=%d bucket_ts=%d count=%d err=%v", nodeID, bucketTs, len(metrics), err)
 		return
 	}
-	log.Printf("monitoring ok op=tunnel_metric.upsert_buckets node_id=%d bucket_ts=%d count=%d", nodeID, bucketTs, len(metrics))
 }

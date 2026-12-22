@@ -19,6 +19,7 @@ import { siteConfig } from "@/config/site";
 import { VersionFooter } from "@/components/version-footer";
 import { updatePassword } from "@/api";
 import { safeLogout } from "@/utils/logout";
+import { isVisibleInPersonalMode } from "@/layouts/personal-mode";
 import { getAdminFlag, getSessionName } from "@/utils/session";
 import { PasskeyManager } from "@/components/passkey-manager";
 interface PasswordForm {
@@ -264,7 +265,7 @@ export default function ProfilePage() {
             <div className="grid grid-cols-3 gap-3">
               {/* 管理员功能 */}
               {isAdmin &&
-                adminMenuItems.map((item) => (
+                adminMenuItems.filter((item) => isVisibleInPersonalMode(item.path)).map((item) => (
                   <button
                     key={item.path}
                     className="flex flex-col items-center p-3 rounded-2xl bg-gray-50 dark:bg-default-100 hover:bg-gray-100 dark:hover:bg-default-200 transition-colors duration-200"

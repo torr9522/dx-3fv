@@ -3,6 +3,8 @@ package logger
 import (
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"path/filepath"
 	"runtime"
 
@@ -81,7 +83,12 @@ func NewLogger(opts ...Option) logger.Logger {
 		lvl, _ := logrus.ParseLevel(string(options.Level))
 		log.SetLevel(lvl)
 	default:
-		log.SetLevel(logrus.InfoLevel)
+		verbose := strings.ToLower(strings.TrimSpace(os.Getenv("DX3FV_VERBOSE_LOG")))
+		if verbose == "1" || verbose == "true" || verbose == "yes" {
+			log.SetLevel(logrus.InfoLevel)
+		} else {
+			log.SetLevel(logrus.WarnLevel)
+		}
 	}
 
 	l := &logrusLogger{

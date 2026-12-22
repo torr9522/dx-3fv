@@ -239,17 +239,9 @@ func (h *Handler) resolveSystemUpgradeLatestReleaseByChannel(channel string) (st
 		return "", err
 	}
 
-	for _, r := range releases {
-		if r.Draft {
-			continue
-		}
-		tag := strings.TrimSpace(r.TagName)
-		if tag == "" {
-			continue
-		}
-		if releaseChannelFromTag(tag) == normalizedChannel {
-			return tag, nil
-		}
+	filtered := filterGitHubReleasesForChannel(releases, normalizedChannel)
+	if len(filtered) > 0 {
+		return strings.TrimSpace(filtered[0].TagName), nil
 	}
 
 	return "", fmt.Errorf("未找到%s版本号", releaseChannelLabel(normalizedChannel))
@@ -282,25 +274,16 @@ func (h *Handler) downloadReleaseAsset(version, filename string) ([]byte, error)
 
 func releasesForChannel(releases []githubRelease, channel string) []systemUpgradeReleaseData {
 	channel = normalizeReleaseChannel(channel)
-	items := make([]systemUpgradeReleaseData, 0, len(releases))
-	for _, r := range releases {
-		if r.Draft {
-			continue
-		}
+	filtered := filterGitHubReleasesForChannel(releases, channel)
+	items := make([]systemUpgradeReleaseData, 0, len(filtered))
+	for _, r := range filtered {
 		tag := strings.TrimSpace(r.TagName)
-		if tag == "" {
-			continue
-		}
-		itemChannel := releaseChannelFromTag(tag)
-		if itemChannel != channel {
-			continue
-		}
 		items = append(items, systemUpgradeReleaseData{
 			Version:     tag,
 			Name:        r.Name,
 			PublishedAt: r.PublishedAt,
-			Prerelease:  itemChannel == releaseChannelDev,
-			Channel:     itemChannel,
+			Prerelease:  channel == releaseChannelDev || r.Prerelease,
+			Channel:     channel,
 		})
 	}
 	return items
@@ -348,13 +331,15 @@ func systemUpgradeVersionResponse(current, channel, latest string, lookupErr err
 }
 
 func hasNewerRelease(current, latest string) bool {
-	current = strings.TrimSpace(current)
-	latest = strings.TrimSpace(latest)
-	if !semver.IsValid(current) || !semver.IsValid(latest) {
+	curNorm := normalizeSemverVersion(current)
+	latNorm := normalizeSemverVersion(latest)
+	if curNorm == "" || latNorm == "" {
 		return false
 	}
-
-	return semver.Compare(latest, current) > 0
+	if !isFormalReleaseVersion(latNorm) {
+		return false
+	}
+	return semver.Compare(latNorm, curNorm) > 0
 }
 
 func (h *Handler) systemVersion(w http.ResponseWriter, r *http.Request) {

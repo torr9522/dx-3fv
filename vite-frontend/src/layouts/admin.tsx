@@ -4,6 +4,7 @@ import { toast } from "react-hot-toast";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
+  Activity,
   DatabaseZap,
   Network,
   Route,
@@ -32,6 +33,7 @@ import {
   readExpandedPreference,
   writeExpandedPreference,
 } from "@/layouts/forward-navigation";
+import { isVisibleInPersonalMode } from "@/layouts/personal-mode";
 
 interface MenuItem {
   path: string;
@@ -121,8 +123,14 @@ export default function AdminLayout({
       ],
     },
     {
-      path: "/tunnel",
-      label: "隧道",
+      path: "/business-monitor",
+      label: "业务监控",
+      icon: <Activity className="w-5 h-5" />,
+      adminOnly: true,
+    },
+    {
+      path: "/links",
+      label: "链路管理",
       icon: (
         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
           <path
@@ -135,8 +143,8 @@ export default function AdminLayout({
       adminOnly: true,
     },
     {
-      path: "/node",
-      label: "节点",
+      path: "/hosts",
+      label: "主机管理",
       icon: (
         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
           <path
@@ -147,19 +155,6 @@ export default function AdminLayout({
         </svg>
       ),
       adminOnly: true,
-    },
-    {
-      path: "/monitor",
-      label: "监控",
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path
-            clipRule="evenodd"
-            d="M3 3a1 1 0 000 2v11a1 1 0 001 1h13a1 1 0 100-2H5V5a1 1 0 00-1-1H3zm13.707 4.293a1 1 0 00-1.414 0L12 10.586 10.707 9.293a1 1 0 00-1.414 0L7 11.586l-1.293-1.293a1 1 0 10-1.414 1.414l2 2a1 1 0 001.414 0L10 11.414l1.293 1.293a1 1 0 001.414 0l3-3a1 1 0 000-1.414z"
-            fillRule="evenodd"
-          />
-        </svg>
-      ),
     },
     {
       path: "/ix-ports",
@@ -409,6 +404,7 @@ export default function AdminLayout({
 
   // 过滤菜单项（根据权限）
   const filteredMenuItems = menuItems
+    .filter((item) => isVisibleInPersonalMode(item.path))
     .filter((item) => !item.adminOnly || isAdmin)
     .map((item) => ({
       ...item,
@@ -443,7 +439,7 @@ export default function AdminLayout({
         flex flex-col flex-shrink-0      `}
       >
         {/* Logo 区域 */}
-        <div className="px-6 py-8 flex items-center overflow-hidden whitespace-nowrap box-border">
+        <div className="px-6 py-5 flex items-center flex-shrink-0 overflow-hidden whitespace-nowrap box-border">
           <div className="flex-shrink-0 flex items-center justify-center w-10 h-10 rounded-xl bg-primary text-white">
             <BrandLogo size={24} />
           </div>
@@ -457,7 +453,7 @@ export default function AdminLayout({
         </div>
 
         {/* 菜单导航 */}
-        <nav className="flex-1 px-4 overflow-y-auto overflow-x-hidden scrollbar-hide">
+        <nav className="flex-1 min-h-0 px-4 pb-2 overflow-y-auto overflow-x-hidden scrollbar-hide">
           <ul className="space-y-2">
             {filteredMenuItems.map((item) => {
               const isActive =
@@ -578,7 +574,7 @@ export default function AdminLayout({
         </nav>
 
         {/* 底部版权信息和折叠按钮 */}
-        <div className="px-5 py-6 mt-auto flex-shrink-0 flex flex-col gap-4 overflow-hidden whitespace-nowrap box-border">
+        <div className="px-5 py-3 mt-auto flex-shrink-0 flex flex-col gap-2 border-t border-gray-200/70 dark:border-white/10 overflow-hidden whitespace-nowrap box-border">
           <div
             className={`transition-all duration-300 overflow-hidden flex items-center ${isCollapsed ? "max-w-0 opacity-0" : "max-w-[200px] opacity-100"}`}
           >

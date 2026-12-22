@@ -9,11 +9,11 @@ import {
 
 import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { PageEmptyState } from "@/components/page-state";
-
-interface FlowChartPoint {
-  time: string;
-  flow: number;
-}
+import {
+  computeFlowYAxisScale,
+  formatFlowAxisTick,
+  type FlowChartPoint,
+} from "./flow-chart-scale";
 
 interface FlowChartCardProps {
   statisticsFlowsCount: number;
@@ -26,6 +26,8 @@ export const FlowChartCard = ({
   chartData,
   formatFlow,
 }: FlowChartCardProps) => {
+  const { domain, ticks } = computeFlowYAxisScale(chartData);
+
   return (
     <Card className="mb-6 lg:mb-8">
       <CardHeader className="pb-3">
@@ -52,7 +54,7 @@ export const FlowChartCard = ({
             <ResponsiveContainer height="100%" width="100%">
               <LineChart
                 data={chartData}
-                margin={{ top: 20, right: 0, left: -20, bottom: 0 }}
+                margin={{ top: 16, right: 12, left: 4, bottom: 0 }}
               >
                 <XAxis
                   axisLine={false}
@@ -62,20 +64,13 @@ export const FlowChartCard = ({
                 />
                 <YAxis
                   axisLine={false}
+                  domain={domain}
                   tick={{ fill: "currentColor", opacity: 0.5, fontSize: 12 }}
-                  tickFormatter={(value: number | string) => {
-                    const v = typeof value === "number" ? value : Number(value);
-
-                    if (!Number.isFinite(v)) return String(value);
-                    if (v === 0) return "0";
-                    if (v < 1024) return `${v}B`;
-                    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)}K`;
-                    if (v < 1024 * 1024 * 1024)
-                      return `${(v / (1024 * 1024)).toFixed(1)}M`;
-
-                    return `${(v / (1024 * 1024 * 1024)).toFixed(1)}G`;
-                  }}
+                  tickFormatter={formatFlowAxisTick}
                   tickLine={false}
+                  ticks={ticks}
+                  type="number"
+                  width={56}
                 />
                 <Tooltip
                   content={({
@@ -98,18 +93,31 @@ export const FlowChartCard = ({
                         : 0;
 
                       return (
-                        <div className="bg-white/20 dark:bg-black/20 backdrop-blur-3xl border border-white/50 rounded-2xl shadow-[0_10px_30px_rgba(0,0,0,0.1)] p-4">
-                          <p className="font-medium text-foreground">{`时间: ${label ?? ""}`}</p>
-                          <p className="text-primary font-semibold mt-1">{`流量: ${formatFlow(flowValue)}`}</p>
+                        <div className="bg-white/20 dark:bg-black/20 backdrop-blur-3xl border border-white/50 rounded-2xl p-3 shadow-lg">
+                          <p className="font-medium text-foreground">{`时间: ${label}`}</p>
+                          <p className="text-primary font-semibold">
+                            {`流量: ${formatFlow(flowValue)}`}
+                          </p>
                         </div>
                       );
                     }
 
                     return null;
                   }}
-                  cursor={{ fill: "rgba(0, 122, 255, 0.05)" }}
                 />
-                <Line dataKey="flow" stroke="#007aff" type="monotone" />
+                <Line
+                  activeDot={{
+                    r: 4,
+                    stroke: "#007AFF",
+                    strokeWidth: 2,
+                    fill: "#ffffff",
+                  }}
+                  dataKey="flow"
+                  dot={{ fill: "#ffffff", stroke: "#007AFF", strokeWidth: 2, r: 3 }}
+                  stroke="#007AFF"
+                  strokeWidth={2}
+                  type="monotone"
+                />
               </LineChart>
             </ResponsiveContainer>
           </div>

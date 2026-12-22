@@ -1,6 +1,7 @@
 package socket
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -18,6 +19,15 @@ import (
 type serviceReplacement struct {
 	config    config.ServiceConfig
 	oldConfig *config.ServiceConfig
+	oldSvc    service.Service
+}
+
+type listenerReleaser interface {
+	ReleaseListener() error
+}
+
+type retiredAdopter interface {
+	AdoptRetired(prev service.Service)
 }
 
 func createServices(req createServicesRequest) error {
@@ -122,13 +132,20 @@ func updateServices(req updateServicesRequest) error {
 			}
 		}
 
-		// 1. 关闭并移除旧服务（如果存在）。同名监听必须先释放端口，
-		// 才能创建新 listener。
-		if registry.ServiceRegistry().Get(name) != nil {
-			registry.ServiceRegistry().Unregister(name)
+		// 1. 仅释放旧服务的监听端口，保留其已建立连接直到新服务成功绑定并提交配置，
+		// 避免新配置解析或绑定失败时提前切断现有业务连接。
+		oldSvc := registry.ServiceRegistry().Get(name)
+		if oldSvc != nil {
+			if lr, ok := oldSvc.(listenerReleaser); ok {
+				_ = lr.ReleaseListener()
+			} else {
+				registry.ServiceRegistry().Unregister(name)
+				oldSvc = nil
+			}
 		}
 
-		// 2. 解析新服务配置。
+		// 2. 在 ParseService 原地补齐默认字段前深拷贝原始配置，确保后续 serviceConfigUnchanged 精确匹配。
+		cleanCfg := cloneServiceConfig(*serviceConfig)
 		svc, err := parser.ParseService(serviceConfig)
 		if err != nil {
 			rollbackErr := restoreServiceRuntime(name, oldConfig)
@@ -139,30 +156,25 @@ func updateServices(req updateServicesRequest) error {
 			return errors.New("create service " + name + " failed: " + err.Error())
 		}
 
-		// 3. 注册并启动新服务。
-		if err := registry.ServiceRegistry().Register(name, svc); err != nil {
-			svc.Close()
-			rollbackErr := restoreServiceRuntime(name, oldConfig)
-			rollbackErr = errors.Join(rollbackErr, rollbackServiceReplacements(changedServices))
-			if rollbackErr != nil {
-				return fmt.Errorf("service %s already exists; restore previous service failed: %w", name, rollbackErr)
-			}
-			return errors.New("service " + name + " already exists")
+		// 3. 原子切换注册表并立即启动新服务（先不关闭旧服务的活跃连接）。
+		prev := registry.SwapService(name, svc)
+		if prev != nil && oldSvc == nil {
+			oldSvc = prev
 		}
 		go svc.Serve()
 		changedServices = append(changedServices, serviceReplacement{
-			config:    *serviceConfig,
+			config:    cleanCfg,
 			oldConfig: oldConfig,
+			oldSvc:    oldSvc,
 		})
 	}
 	if len(changedServices) == 0 {
 		return nil
 	}
 
-	// 第三阶段：更新配置
+	// 第三阶段：提交持久化配置
 	if err := config.OnUpdate(func(c *config.Config) error {
 		for i := range changedServices {
-			// 创建副本以确保指针安全
 			cfgCopy := changedServices[i].config
 			found := false
 			for j := range c.Services {
@@ -185,6 +197,13 @@ func updateServices(req updateServicesRequest) error {
 		return err
 	}
 
+	// 第四阶段：新配置已生效并提交后，精确关闭每个被替换旧服务的残留连接并落账流量。
+	for i := range changedServices {
+		if changedServices[i].oldSvc != nil {
+			_ = changedServices[i].oldSvc.Close()
+		}
+	}
+
 	return nil
 }
 
@@ -193,8 +212,12 @@ func restoreServiceRuntime(name string, serviceConfig *config.ServiceConfig) err
 	if name == "" || serviceConfig == nil {
 		return nil
 	}
-	if registry.ServiceRegistry().Get(name) != nil {
-		registry.ServiceRegistry().Unregister(name)
+	if existing := registry.ServiceRegistry().Get(name); existing != nil {
+		if lr, ok := existing.(listenerReleaser); ok {
+			_ = lr.ReleaseListener()
+		} else {
+			registry.ServiceRegistry().Unregister(name)
+		}
 	}
 
 	cfgCopy := *serviceConfig
@@ -203,9 +226,11 @@ func restoreServiceRuntime(name string, serviceConfig *config.ServiceConfig) err
 	if err != nil {
 		return err
 	}
-	if err := registry.ServiceRegistry().Register(name, svc); err != nil {
-		svc.Close()
-		return err
+	prev := registry.SwapService(name, svc)
+	if prev != nil {
+		if adopter, ok := svc.(retiredAdopter); ok {
+			adopter.AdoptRetired(prev)
+		}
 	}
 	go svc.Serve()
 	return nil
@@ -228,19 +253,32 @@ func rollbackServiceReplacements(replacements []serviceReplacement) error {
 	return rollbackErr
 }
 
+func cloneServiceConfig(in config.ServiceConfig) config.ServiceConfig {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return in
+	}
+	var out config.ServiceConfig
+	if err := json.Unmarshal(b, &out); err != nil {
+		return in
+	}
+	return out
+}
+
 func serviceConfigUnchanged(name string, next config.ServiceConfig) bool {
 	cfg := config.Global()
 	if cfg == nil {
 		return false
 	}
-	next.Status = nil
+	nextCopy := cloneServiceConfig(next)
+	nextCopy.Status = nil
 	for _, current := range cfg.Services {
 		if current == nil || strings.TrimSpace(current.Name) != name {
 			continue
 		}
-		currentCopy := *current
+		currentCopy := cloneServiceConfig(*current)
 		currentCopy.Status = nil
-		return reflect.DeepEqual(currentCopy, next)
+		return reflect.DeepEqual(currentCopy, nextCopy)
 	}
 	return false
 }
@@ -594,6 +632,7 @@ func rollbackResumedServices(resumedServices []struct {
 		// 关闭已恢复的服务
 		if svc := registry.ServiceRegistry().Get(rss.name); svc != nil {
 			svc.Close()
+			registry.ServiceRegistry().Unregister(rss.name)
 		}
 
 		// 重新标记为暂停状态

@@ -46,6 +46,9 @@ func (r *Repository) InitializeLocalNodeLiveness(now int64) error {
 				return err
 			}
 		}
+		if err := tx.Exec(`DELETE FROM node_liveness WHERE node_id NOT IN (SELECT id FROM node)`).Error; err != nil {
+			return err
+		}
 		return tx.Model(&model.Node{}).Where("is_remote = ? AND (forward_mode = ? OR forward_mode = ?)", 0, "agent", "").Updates(map[string]interface{}{
 			"status": 0, "updated_time": now,
 		}).Error

@@ -96,7 +96,30 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		assertCodeMsg(t, resp, -1, "验证码校验失败")
 	})
 
-	t.Run("whmcs api client bypasses captcha", func(t *testing.T) {
+	t.Run("whmcs api client header does not bypass captcha by default", func(t *testing.T) {
+		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-FLVX-API-Client", "whmcs")
+		resp := httptest.NewRecorder()
+
+		router.ServeHTTP(resp, req)
+
+		assertCodeMsg(t, resp, -1, "验证码校验失败")
+	})
+
+	t.Run("whmcs api client bypasses captcha only when explicitly enabled", func(t *testing.T) {
+		if err := r.DB().Exec(`
+			INSERT INTO vite_config(name, value, time)
+			VALUES(?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET value = excluded.value, time = excluded.time
+		`, "whmcs_captcha_bypass_enabled", "true", time.Now().UnixMilli()).Error; err != nil {
+			t.Fatalf("enable whmcs captcha bypass: %v", err)
+		}
+		defer func() {
+			_ = r.DB().Exec(`DELETE FROM vite_config WHERE name = ?`, "whmcs_captcha_bypass_enabled").Error
+		}()
+
 		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
@@ -835,6 +858,7 @@ func exportBackupPayload(t *testing.T, router http.Handler, path, token string) 
 
 func setupContractRouter(t *testing.T, jwtSecret string) (http.Handler, *repo.Repository) {
 	t.Helper()
+	t.Setenv("DX3FV_PERSONAL_MODE", "false")
 	dbPath := filepath.Join(t.TempDir(), "contract.db")
 	r, err := repo.Open(dbPath)
 	if err != nil {

@@ -186,7 +186,7 @@ function ServerCard({
 
   return (
     <Card
-      className="group relative hover:-translate-y-1 hover:shadow-[0_20px_40px_rgba(0,0,0,0.15)] transition-all duration-300 h-full flex flex-col cursor-pointer"
+      className="group relative overflow-hidden hover:-translate-y-1 hover:shadow-[0_20px_40px_rgba(0,0,0,0.15)] transition-all duration-300 h-full flex flex-col cursor-pointer"
       onClick={onPress}
     >
       {/* Dynamic top gradient bar based on status */}
@@ -1229,215 +1229,234 @@ export function MonitorView({
               })}
             </div>
           ) : (
-            <Card className="w-full">
-              <Table
-                aria-label="节点列表"
-                className="overflow-x-auto min-w-full"
-                classNames={{
-                  wrapper:
-                    "bg-transparent p-0 shadow-none border-none overflow-auto rounded-2xl",
-                  th: "bg-transparent text-default-600 font-semibold text-sm border-b border-white/20 dark:border-white/10 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
-                  td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
-                  tr: "hover:bg-white/40 dark:hover:bg-white/10 transition-colors",
-                }}
-              >
-                <TableHeader>
-                  <TableColumn>状态</TableColumn>
-                  <TableColumn>名称</TableColumn>
-                  <TableColumn>速率</TableColumn>
-                  <TableColumn>流量</TableColumn>
-                  <TableColumn>开机时长</TableColumn>
-                  <TableColumn>连接数</TableColumn>
-                  <TableColumn>CPU</TableColumn>
-                  <TableColumn>RAM</TableColumn>
-                  <TableColumn>存储</TableColumn>
-                  <TableColumn align="center">操作</TableColumn>
-                </TableHeader>
-                <TableBody emptyContent="暂无节点">
-                  {nodes.map((node) => {
-                    const metric = realtimeNodeMetrics[node.id] || null;
-                    const isOnline = node.connectionStatus === "online";
+            <>
+              <div className="grid grid-cols-1 gap-4 md:hidden">
+                {nodes.map((node) => {
+                  const metric = realtimeNodeMetrics[node.id] || null;
 
-                    return (
-                      <TableRow key={node.id}>
-                        <TableCell>
-                          <div
-                            className={`w-2 h-2 rounded-full ml-1 ${isOnline ? "bg-success" : "bg-danger"}`}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <DistroIcon
-                              className="w-4 h-4 flex-shrink-0"
-                              distro={parseDistroFromVersion(node.version)}
-                              style={{
-                                color: isOnline
-                                  ? getDistroColor(
-                                      parseDistroFromVersion(node.version),
-                                    )
-                                  : undefined,
-                              }}
+                  return (
+                    <ServerCard
+                      key={node.id}
+                      metric={metric}
+                      node={node}
+                      onPress={() => {
+                        setDetailNodeId(node.id);
+                        setSelectedNodeId(node.id);
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <Card className="hidden md:block w-full">
+                <Table
+                  aria-label="节点列表"
+                  className="overflow-x-auto min-w-full"
+                  classNames={{
+                    wrapper:
+                      "bg-transparent p-0 shadow-none border-none overflow-auto rounded-2xl",
+                    th: "bg-transparent text-default-600 font-semibold text-sm border-b border-white/20 dark:border-white/10 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
+                    td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
+                    tr: "hover:bg-white/40 dark:hover:bg-white/10 transition-colors",
+                  }}
+                >
+                  <TableHeader>
+                    <TableColumn>状态</TableColumn>
+                    <TableColumn>名称</TableColumn>
+                    <TableColumn>速率</TableColumn>
+                    <TableColumn>流量</TableColumn>
+                    <TableColumn>开机时长</TableColumn>
+                    <TableColumn>连接数</TableColumn>
+                    <TableColumn>CPU</TableColumn>
+                    <TableColumn>RAM</TableColumn>
+                    <TableColumn>存储</TableColumn>
+                    <TableColumn align="center">操作</TableColumn>
+                  </TableHeader>
+                  <TableBody emptyContent="暂无节点">
+                    {nodes.map((node) => {
+                      const metric = realtimeNodeMetrics[node.id] || null;
+                      const isOnline = node.connectionStatus === "online";
+
+                      return (
+                        <TableRow key={node.id}>
+                          <TableCell>
+                            <div
+                              className={`w-2 h-2 rounded-full ml-1 ${isOnline ? "bg-success" : "bg-danger"}`}
                             />
-                            <span className="font-semibold text-sm whitespace-nowrap">
-                              {node.name}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-2 py-1 text-xs whitespace-nowrap">
-                            <div className="flex items-center gap-1.5 font-mono text-success-500">
-                              <span className="w-[86px] text-right inline-block">
-                                {isOnline && metric
-                                  ? formatBytesPerSecond(metric.netOutSpeed)
-                                  : "-"}
-                              </span>
-                              <div className="flex items-center justify-center p-[3px] rounded-full bg-success-50 dark:bg-success-500/10 text-success-500">
-                                <ArrowUp
-                                  className="w-3 h-3"
-                                  strokeWidth={2.5}
-                                />
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 font-mono text-primary-500">
-                              <span className="w-[86px] text-right inline-block">
-                                {isOnline && metric
-                                  ? formatBytesPerSecond(metric.netInSpeed)
-                                  : "-"}
-                              </span>
-                              <div className="flex items-center justify-center p-[3px] rounded-full bg-primary-50 dark:bg-primary-500/10 text-primary-500">
-                                <ArrowDown
-                                  className="w-3 h-3"
-                                  strokeWidth={2.5}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-2 py-1 text-xs whitespace-nowrap">
-                            <div className="flex items-center gap-1.5 font-mono text-default-600">
-                              <span className="w-[86px] text-right inline-block">
-                                {isOnline && metric
-                                  ? formatBytes(metric.netOutBytes)
-                                  : "-"}
-                              </span>
-                              <div className="flex items-center justify-center p-[3px] rounded-full bg-default-100 text-default-500 dark:bg-default-100/50">
-                                <ArrowUp
-                                  className="w-3 h-3"
-                                  strokeWidth={2.5}
-                                />
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 font-mono text-default-600">
-                              <span className="w-[86px] text-right inline-block">
-                                {isOnline && metric
-                                  ? formatBytes(metric.netInBytes)
-                                  : "-"}
-                              </span>
-                              <div className="flex items-center justify-center p-[3px] rounded-full bg-default-100 text-default-500 dark:bg-default-100/50">
-                                <ArrowDown
-                                  className="w-3 h-3"
-                                  strokeWidth={2.5}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <span className="font-mono text-xs text-default-500 whitespace-nowrap">
-                            {isOnline && metric
-                              ? formatUptime(metric.uptime)
-                              : "-"}
-                          </span>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1.5 text-xs font-mono text-default-500">
-                            <div>
-                              TCP {isOnline && metric ? metric.tcpConns : "-"}
-                            </div>
-                            <div>
-                              UDP {isOnline && metric ? metric.udpConns : "-"}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            {isOnline && metric ? (
-                              <Progress
-                                className="w-[40px] md:w-[60px]"
-                                color={getColorByUsage(metric.cpuUsage)}
-                                size="sm"
-                                value={metric.cpuUsage}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <DistroIcon
+                                className="w-4 h-4 flex-shrink-0"
+                                distro={parseDistroFromVersion(node.version)}
+                                style={{
+                                  color: isOnline
+                                    ? getDistroColor(
+                                        parseDistroFromVersion(node.version),
+                                      )
+                                    : undefined,
+                                }}
                               />
-                            ) : (
-                              <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
-                            )}
-                            <span className="text-xs font-mono w-9 text-right text-default-500">
+                              <span className="font-semibold text-sm whitespace-nowrap">
+                                {node.name}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-col gap-2 py-1 text-xs whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 font-mono text-success-500">
+                                <span className="w-[86px] text-right inline-block">
+                                  {isOnline && metric
+                                    ? formatBytesPerSecond(metric.netOutSpeed)
+                                    : "-"}
+                                </span>
+                                <div className="flex items-center justify-center p-[3px] rounded-full bg-success-50 dark:bg-success-500/10 text-success-500">
+                                  <ArrowUp
+                                    className="w-3 h-3"
+                                    strokeWidth={2.5}
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 font-mono text-primary-500">
+                                <span className="w-[86px] text-right inline-block">
+                                  {isOnline && metric
+                                    ? formatBytesPerSecond(metric.netInSpeed)
+                                    : "-"}
+                                </span>
+                                <div className="flex items-center justify-center p-[3px] rounded-full bg-primary-50 dark:bg-primary-500/10 text-primary-500">
+                                  <ArrowDown
+                                    className="w-3 h-3"
+                                    strokeWidth={2.5}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-col gap-2 py-1 text-xs whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 font-mono text-default-600">
+                                <span className="w-[86px] text-right inline-block">
+                                  {isOnline && metric
+                                    ? formatBytes(metric.netOutBytes)
+                                    : "-"}
+                                </span>
+                                <div className="flex items-center justify-center p-[3px] rounded-full bg-default-100 text-default-500 dark:bg-default-100/50">
+                                  <ArrowUp
+                                    className="w-3 h-3"
+                                    strokeWidth={2.5}
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 font-mono text-default-600">
+                                <span className="w-[86px] text-right inline-block">
+                                  {isOnline && metric
+                                    ? formatBytes(metric.netInBytes)
+                                    : "-"}
+                                </span>
+                                <div className="flex items-center justify-center p-[3px] rounded-full bg-default-100 text-default-500 dark:bg-default-100/50">
+                                  <ArrowDown
+                                    className="w-3 h-3"
+                                    strokeWidth={2.5}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <span className="font-mono text-xs text-default-500 whitespace-nowrap">
                               {isOnline && metric
-                                ? `${metric.cpuUsage.toFixed(1)}%`
+                                ? formatUptime(metric.uptime)
                                 : "-"}
                             </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            {isOnline && metric ? (
-                              <Progress
-                                className="w-[40px] md:w-[60px]"
-                                color={getColorByUsage(metric.memoryUsage)}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-col gap-1.5 text-xs font-mono text-default-500">
+                              <div>
+                                TCP {isOnline && metric ? metric.tcpConns : "-"}
+                              </div>
+                              <div>
+                                UDP {isOnline && metric ? metric.udpConns : "-"}
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              {isOnline && metric ? (
+                                <Progress
+                                  className="w-[40px] md:w-[60px]"
+                                  color={getColorByUsage(metric.cpuUsage)}
+                                  size="sm"
+                                  value={metric.cpuUsage}
+                                />
+                              ) : (
+                                <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
+                              )}
+                              <span className="text-xs font-mono w-9 text-right text-default-500">
+                                {isOnline && metric
+                                  ? `${metric.cpuUsage.toFixed(1)}%`
+                                  : "-"}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              {isOnline && metric ? (
+                                <Progress
+                                  className="w-[40px] md:w-[60px]"
+                                  color={getColorByUsage(metric.memoryUsage)}
+                                  size="sm"
+                                  value={metric.memoryUsage}
+                                />
+                              ) : (
+                                <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
+                              )}
+                              <span className="text-xs font-mono w-9 text-right text-default-500">
+                                {isOnline && metric
+                                  ? `${metric.memoryUsage.toFixed(1)}%`
+                                  : "-"}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              {isOnline && metric ? (
+                                <Progress
+                                  className="w-[40px] md:w-[60px]"
+                                  color={getColorByUsage(metric.diskUsage)}
+                                  size="sm"
+                                  value={metric.diskUsage}
+                                />
+                              ) : (
+                                <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
+                              )}
+                              <span className="text-xs font-mono w-9 text-right text-default-500">
+                                {isOnline && metric
+                                  ? `${metric.diskUsage.toFixed(1)}%`
+                                  : "-"}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex justify-center">
+                              <Button
+                                isIconOnly
                                 size="sm"
-                                value={metric.memoryUsage}
-                              />
-                            ) : (
-                              <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
-                            )}
-                            <span className="text-xs font-mono w-9 text-right text-default-500">
-                              {isOnline && metric
-                                ? `${metric.memoryUsage.toFixed(1)}%`
-                                : "-"}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            {isOnline && metric ? (
-                              <Progress
-                                className="w-[40px] md:w-[60px]"
-                                color={getColorByUsage(metric.diskUsage)}
-                                size="sm"
-                                value={metric.diskUsage}
-                              />
-                            ) : (
-                              <div className="w-[40px] md:w-[60px] h-2 rounded-full bg-default-100" />
-                            )}
-                            <span className="text-xs font-mono w-9 text-right text-default-500">
-                              {isOnline && metric
-                                ? `${metric.diskUsage.toFixed(1)}%`
-                                : "-"}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex justify-center">
-                            <Button
-                              isIconOnly
-                              size="sm"
-                              variant="light"
-                              onPress={() => {
-                                setDetailNodeId(node.id);
-                                setSelectedNodeId(node.id);
-                              }}
-                            >
-                              <Eye className="w-4 h-4 text-default-500" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </Card>
+                                variant="light"
+                                onPress={() => {
+                                  setDetailNodeId(node.id);
+                                  setSelectedNodeId(node.id);
+                                }}
+                              >
+                                <Eye className="w-4 h-4 text-default-500" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+            </>
           )}
         </>
       )}

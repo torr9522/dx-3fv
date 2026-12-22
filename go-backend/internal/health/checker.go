@@ -37,6 +37,7 @@ type Checker struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	checking int32 // atomic flag: 1 = runChecks running, 0 = idle
+	wake     chan struct{}
 }
 
 func NewChecker(repo *repo.Repository, commander nodeCommander) *Checker {
@@ -47,6 +48,18 @@ func NewChecker(repo *repo.Repository, commander nodeCommander) *Checker {
 		inFlight:      make(map[int64]struct{}),
 		latestResults: make(map[int64]*model.ServiceMonitorResult),
 		lastDBWrite:   make(map[int64]int64),
+		wake:          make(chan struct{}, 1),
+	}
+}
+
+// NotifyChanged wakes the on-demand checker loop when service monitors are created, updated, or deleted.
+func (c *Checker) NotifyChanged() {
+	if c == nil || c.wake == nil {
+		return
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -68,13 +81,35 @@ func (c *Checker) Start(ctx context.Context) {
 	c.cancel = cancel
 	c.mu.Unlock()
 
-	c.runChecks(ctx)
+	hasMonitors := func() bool {
+		if c == nil || c.repo == nil {
+			return false
+		}
+		items, err := c.repo.ListEnabledServiceMonitors()
+		return err == nil && len(items) > 0
+	}
+
+	if hasMonitors() {
+		c.runChecks(ctx)
+	}
 
 	for {
+		if !hasMonitors() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.wake:
+				if hasMonitors() {
+					c.runChecks(ctx)
+				}
+				continue
+			}
+		}
+
 		limits := c.loadServiceMonitorLimits()
 		scanInterval := time.Duration(limits.CheckerScanIntervalSec) * time.Second
 		if scanInterval <= 0 {
-			scanInterval = 1 * time.Second
+			scanInterval = 30 * time.Second
 		}
 
 		timer := time.NewTimer(scanInterval)
@@ -82,6 +117,11 @@ func (c *Checker) Start(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-c.wake:
+			timer.Stop()
+			if hasMonitors() {
+				c.runChecks(ctx)
+			}
 		case <-timer.C:
 			c.runChecks(ctx)
 		}

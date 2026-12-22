@@ -105,6 +105,15 @@ func (h *Handler) userQuotaReset(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
+	_, roleID, authErr := userRoleFromRequest(r)
+	if authErr != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+	if roleID != 0 {
+		response.WriteJSON(w, response.Err(403, "权限不足，仅管理员可操作"))
+		return
+	}
 	var req struct {
 		UserID int64  `json:"userId"`
 		Scope  string `json:"scope"`

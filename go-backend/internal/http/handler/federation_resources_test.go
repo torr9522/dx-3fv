@@ -109,7 +109,16 @@ func TestPeerResourceCommandIsolationAndDurableRestore(t *testing.T) {
 }
 
 func TestPeerResourcePreRegistrationAndDatabaseFailure(t *testing.T) {
-	a := newCleanupAgent(t)
+	var failCreate atomic.Bool
+	a := newCleanupAgent(t, func(r *repo.Repository) {
+		if err := r.DB().Callback().Create().Before("gorm:create").Register("fail-resource-registration", func(tx *gorm.DB) {
+			if failCreate.Load() && tx.Statement.Table == "peer_share_resource" {
+				tx.AddError(errors.New("simulated resource write failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	share := resourceTestShare(t, a.h, "resource-preregister")
 	items, err := a.h.preparePeerResourceCommand(share, "AddService", resourceTestService("70_1_0_tcp", 31001))
 	if err != nil {
@@ -127,15 +136,9 @@ func TestPeerResourcePreRegistrationAndDatabaseFailure(t *testing.T) {
 	if len(a.commandsOfType("DeleteService")) != 0 {
 		t.Fatal("flow report removed pending service")
 	}
-	if err := a.h.repo.DB().Callback().Create().Before("gorm:create").Register("fail-resource-registration", func(tx *gorm.DB) {
-		if tx.Statement.Table == "peer_share_resource" {
-			tx.AddError(errors.New("simulated resource write failure"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer a.h.repo.DB().Callback().Create().Remove("fail-resource-registration")
+	failCreate.Store(true)
 	got := resourceTestCommand(t, a.h, share, "AddService", resourceTestService("71_1_0", 31002))
+	failCreate.Store(false)
 	if got.Code == 0 {
 		t.Fatal("database failure returned success")
 	}
@@ -145,17 +148,20 @@ func TestPeerResourcePreRegistrationAndDatabaseFailure(t *testing.T) {
 }
 
 func TestPeerResourceBindingDatabaseFailure(t *testing.T) {
-	a := newCleanupAgent(t)
-	share := resourceTestShare(t, a.h, "resource-bind-failure")
-	if err := a.h.repo.DB().Callback().Create().Before("gorm:create").Register("fail-runtime-registration", func(tx *gorm.DB) {
-		if tx.Statement.Table == "peer_share_runtime" {
-			tx.AddError(errors.New("simulated binding failure"))
+	var failBind atomic.Bool
+	a := newCleanupAgent(t, func(r *repo.Repository) {
+		if err := r.DB().Callback().Create().Before("gorm:create").Register("fail-runtime-registration", func(tx *gorm.DB) {
+			if failBind.Load() && tx.Statement.Table == "peer_share_runtime" {
+				tx.AddError(errors.New("simulated binding failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer a.h.repo.DB().Callback().Create().Remove("fail-runtime-registration")
+	})
+	share := resourceTestShare(t, a.h, "resource-bind-failure")
+	failBind.Store(true)
 	got := resourceTestCommand(t, a.h, share, "AddService", resourceTestService("70_1_0", 31001))
+	failBind.Store(false)
 	if got.Code == 0 {
 		t.Fatal("binding failure returned success")
 	}
@@ -281,21 +287,25 @@ func TestPeerResourceLegacyFamilyPersistsAcrossPartialMigration(t *testing.T) {
 }
 
 func TestPeerResourceFailedRegistrationDoesNotRenameLegacyRuntime(t *testing.T) {
-	a := newCleanupAgent(t)
+	var failAtomic atomic.Bool
+	a := newCleanupAgent(t, func(r *repo.Repository) {
+		if err := r.DB().Callback().Create().Before("gorm:create").Register("fail-atomic-resource", func(tx *gorm.DB) {
+			if failAtomic.Load() && tx.Statement.Table == "peer_share_resource" {
+				tx.AddError(errors.New("simulated desired-state failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	shareID := a.addRuntime(t, "70_1_0", 1, 1, 1, time.Now())
 	share, err := a.h.repo.GetPeerShare(shareID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.h.repo.DB().Callback().Create().Before("gorm:create").Register("fail-atomic-resource", func(tx *gorm.DB) {
-		if tx.Statement.Table == "peer_share_resource" {
-			tx.AddError(errors.New("simulated desired-state failure"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer a.h.repo.DB().Callback().Create().Remove("fail-atomic-resource")
-	if got := resourceTestCommand(t, a.h, share, "AddService", resourceTestService("70_1_0_tcp", 31001)); got.Code == 0 {
+	failAtomic.Store(true)
+	got := resourceTestCommand(t, a.h, share, "AddService", resourceTestService("70_1_0_tcp", 31001))
+	failAtomic.Store(false)
+	if got.Code == 0 {
 		t.Fatal("registration failure returned success")
 	}
 	runtimes, err := a.h.repo.ListActivePeerShareRuntimesByShareID(share.ID)

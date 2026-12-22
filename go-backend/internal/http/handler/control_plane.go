@@ -61,6 +61,8 @@ type diagnosisExecOptions struct {
 	pingTimeoutMS  int
 	pingCount      int
 	timeoutMessage string
+	roundScope     *businessHealthRoundScope
+	ctx            context.Context
 }
 
 type diagnosisProgress struct {
@@ -810,23 +812,50 @@ func (h *Handler) diagnoseForwardRuntime(ctx context.Context, forward *forwardRe
 		ctx = context.Background()
 	}
 	if forward != nil && forward.TunnelID <= 0 {
-		return h.diagnoseDirectForwardRuntime(ctx, forward)
+		payload, err := h.diagnoseDirectForwardRuntime(ctx, forward)
+		if err == nil {
+			summarizeForwardManualDiagnosis(payload)
+		}
+		return payload, err
+	}
+	if forward != nil && !forwardSupportsTCP(forward.Protocol) {
+		payload := map[string]interface{}{
+			"forwardName":      forward.Name,
+			"timestamp":        time.Now().UnixMilli(),
+			"tcpNotApplicable": true,
+			"message":          "当前业务为纯 UDP 协议，TCP 链路探测不适用",
+			"results":          []map[string]interface{}{},
+		}
+		summarizeForwardManualDiagnosis(payload)
+		return payload, nil
 	}
 	if payload, handled, err := h.diagnoseNftablesForwardRuntime(forward); handled || err != nil {
+		if err == nil {
+			summarizeForwardManualDiagnosis(payload)
+		}
 		return payload, err
 	}
 	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
 	if err != nil {
 		return nil, err
 	}
+	// Manual diagnosis probes real TCP network hops only (never UdpPing).
+	tcpItems := make([]diagnosisWorkItem, 0, len(workItems))
+	for _, item := range workItems {
+		if isUDPBasedProtocol(item.protocol) {
+			continue
+		}
+		tcpItems = append(tcpItems, item)
+	}
 
-	results := h.runDiagnosisWorkItems(ctx, workItems, nil)
+	results := h.runDiagnosisWorkItems(ctx, tcpItems, nil)
 
 	payload := map[string]interface{}{
 		"forwardName": forwardName,
 		"timestamp":   time.Now().UnixMilli(),
 		"results":     results,
 	}
+	summarizeForwardManualDiagnosis(payload)
 	return payload, nil
 }
 
@@ -848,29 +877,42 @@ func (h *Handler) diagnoseDirectForwardRuntime(ctx context.Context, forward *for
 
 	protocols := forwardRuntimeProtocols(forward.Protocol)
 	workItems := make([]diagnosisWorkItem, 0, len(ports)*len(targets))
-	includeUDP := false
+	includesTCP := false
 	for _, protocol := range protocols {
-		if protocol == "udp" {
-			includeUDP = true
-			continue
+		if protocol == "tcp" {
+			includesTCP = true
+			break
 		}
-		for _, port := range ports {
-			for _, target := range targets {
-				workItems = append(workItems, diagnosisWorkItem{
-					fromNodeID: port.NodeID,
-					targetIP:   target.IP,
-					targetPort: target.Port,
-					description: fmt.Sprintf(
-						"前置入口(node_%d)->目标(%s)", port.NodeID, target.Address,
-					),
-					protocol: "tcp",
-					metadata: map[string]interface{}{
-						"fromChainType": 1,
-						"protocol":      "tcp",
-						"method":        "tcp_connect",
-					},
-				})
-			}
+	}
+	if !includesTCP {
+		return map[string]interface{}{
+			"forwardName":      forward.Name,
+			"timestamp":        time.Now().UnixMilli(),
+			"tcpNotApplicable": true,
+			"message":          "当前业务为纯 UDP 协议，TCP 链路探测不适用",
+			"results":          []map[string]interface{}{},
+		}, nil
+	}
+	for _, port := range ports {
+		nodeName := h.resolveDisplayNodeName(port.NodeID)
+		for _, target := range targets {
+			workItems = append(workItems, diagnosisWorkItem{
+				fromNodeID: port.NodeID,
+				targetIP:   target.IP,
+				targetPort: target.Port,
+				description: fmt.Sprintf(
+					"%s → %s", nodeName, target.Address,
+				),
+				protocol: "tcp",
+				metadata: map[string]interface{}{
+					"fromChainType": 1,
+					"fromLabel":     nodeName,
+					"toLabel":       "目标落地",
+					"section":       "目标连接",
+					"protocol":      "tcp",
+					"method":        "tcp_connect",
+				},
+			})
 		}
 	}
 
@@ -880,31 +922,6 @@ func (h *Handler) diagnoseDirectForwardRuntime(ctx context.Context, forward *for
 			item["status"] = "PASS"
 		} else {
 			item["status"] = "FAIL"
-		}
-	}
-	if includeUDP {
-		for _, port := range ports {
-			nodeName := fmt.Sprintf("node_%d", port.NodeID)
-			if node, nodeErr := h.getNodeRecord(port.NodeID); nodeErr == nil && node != nil {
-				nodeName = node.Name
-			}
-			for _, target := range targets {
-				results = append(results, map[string]interface{}{
-					"success":       false,
-					"status":        "UNVERIFIED",
-					"protocol":      "udp",
-					"method":        "not_probed",
-					"nodeName":      nodeName,
-					"nodeId":        strconv.FormatInt(port.NodeID, 10),
-					"targetIp":      target.IP,
-					"targetPort":    target.Port,
-					"description":   fmt.Sprintf("前置入口(%s)->目标(%s)", nodeName, target.Address),
-					"averageTime":   0,
-					"packetLoss":    0,
-					"message":       "UDP 未配置受控回显，未执行可验证 payload 探测",
-					"fromChainType": 1,
-				})
-			}
 		}
 	}
 
@@ -1028,6 +1045,39 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 	if err != nil {
 		return "", nil, err
 	}
+	if forward.TunnelID <= 0 {
+		ports, pErr := h.listForwardPorts(forward.ID)
+		if pErr != nil {
+			return "", nil, pErr
+		}
+		if len(ports) == 0 {
+			return "", nil, errors.New("转发入口端口不存在")
+		}
+		if !forwardSupportsTCP(forward.Protocol) {
+			return forward.Name, []diagnosisWorkItem{}, nil
+		}
+		workItems := make([]diagnosisWorkItem, 0, len(ports)*len(targets))
+		for _, port := range ports {
+			nodeName := h.resolveDisplayNodeName(port.NodeID)
+			for _, target := range targets {
+				workItems = append(workItems, diagnosisWorkItem{
+					fromNodeID:  port.NodeID,
+					targetIP:    target.IP,
+					targetPort:  target.Port,
+					description: fmt.Sprintf("%s → %s", nodeName, target.Address),
+					protocol:    "tcp",
+					metadata: map[string]interface{}{
+						"fromChainType": 1,
+						"fromLabel":     nodeName,
+						"toLabel":       "目标落地",
+						"section":       "目标连接",
+						"protocol":      "tcp",
+					},
+				})
+			}
+		}
+		return forward.Name, workItems, nil
+	}
 
 	tunnel, err := h.getTunnelRecord(forward.TunnelID)
 	if err != nil {
@@ -1086,7 +1136,7 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 				}
 			} else {
 				for _, outNode := range outNodes {
-					description := fmt.Sprintf("入口(%s)->出口(%s)", inNode.NodeName, outNode.NodeName)
+					description := fmt.Sprintf("%s → %s", inNode.NodeName, outNode.NodeName)
 					workItems = append(workItems, diagnosisWorkItem{
 						fromNodeID:   inNode.NodeID,
 						toNode:       outNode,
@@ -1097,6 +1147,9 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 						metadata: map[string]interface{}{
 							"fromChainType": 1,
 							"toChainType":   3,
+							"fromLabel":     inNode.NodeName,
+							"toLabel":       outNode.NodeName,
+							"section":       "隧道链路",
 						},
 					})
 				}
@@ -1146,7 +1199,7 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 
 		for _, outNode := range outNodes {
 			for _, target := range targets {
-				description := fmt.Sprintf("出口(%s)->目标(%s)", outNode.NodeName, target.Address)
+				description := fmt.Sprintf("%s → %s", outNode.NodeName, target.Address)
 				workItems = append(workItems, diagnosisWorkItem{
 					fromNodeID:  outNode.NodeID,
 					targetIP:    target.IP,
@@ -1155,6 +1208,9 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 					protocol:    "tcp",
 					metadata: map[string]interface{}{
 						"fromChainType": 3,
+						"fromLabel":     outNode.NodeName,
+						"toLabel":       "目标落地",
+						"section":       "目标连接",
 					},
 				})
 			}
@@ -1194,7 +1250,8 @@ func (h *Handler) diagnoseTunnelRuntime(ctx context.Context, tunnelID int64) (ma
 	payload := map[string]interface{}{
 		"tunnelName": tunnelName,
 		"tunnelType": tunnelType,
-		"timestamp":  time.Now().UnixMilli(),
+		"timestamp":   time.Now().UnixMilli(),
+		"latencyNote": "当前结果为TCP连接耗时，不包含代理协议认证及海外落地响应时间。",
 		"results":    results,
 	}
 	return payload, nil
@@ -1264,7 +1321,7 @@ func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diag
 				}
 			} else {
 				for _, outNode := range outNodes {
-					description := fmt.Sprintf("入口(%s)->出口(%s)", inNode.NodeName, outNode.NodeName)
+					description := fmt.Sprintf("%s → %s", inNode.NodeName, outNode.NodeName)
 					workItems = append(workItems, diagnosisWorkItem{
 						fromNodeID:   inNode.NodeID,
 						toNode:       outNode,
@@ -1275,6 +1332,9 @@ func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diag
 						metadata: map[string]interface{}{
 							"fromChainType": 1,
 							"toChainType":   3,
+							"fromLabel":     inNode.NodeName,
+							"toLabel":       outNode.NodeName,
+							"section":       "隧道链路",
 						},
 					})
 				}
@@ -1322,18 +1382,25 @@ func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diag
 			}
 		}
 
-		for _, outNode := range outNodes {
-			description := fmt.Sprintf("出口(%s)->外网", outNode.NodeName)
-			workItems = append(workItems, diagnosisWorkItem{
-				fromNodeID:  outNode.NodeID,
-				targetIP:    probeTarget.Host,
-				targetPort:  probeTarget.Port,
-				description: description,
-				protocol:    "tcp",
-				metadata: map[string]interface{}{
-					"fromChainType": 3,
-				},
-			})
+		// DX3FV-0231: Only probe an external target if explicitly configured on the tunnel.
+		// Never inject legacy www.bing.com:443 probes by default into GZ->IX link latency checks.
+		if strings.TrimSpace(tunnel.ProbeTargetHost) != "" && tunnel.ProbeTargetPort > 0 {
+			for _, outNode := range outNodes {
+				description := fmt.Sprintf("出口(%s)->自定义目标", outNode.NodeName)
+				workItems = append(workItems, diagnosisWorkItem{
+					fromNodeID:  outNode.NodeID,
+					targetIP:    probeTarget.Host,
+					targetPort:  probeTarget.Port,
+					description: description,
+					protocol:    "tcp",
+					metadata: map[string]interface{}{
+						"fromChainType": 3,
+						"fromLabel":     outNode.NodeName,
+						"toLabel":       fmt.Sprintf("%s:%d", probeTarget.Host, probeTarget.Port),
+						"section":       "自定义外网目标",
+					},
+				})
+			}
 		}
 	default:
 		for _, inNode := range inNodes {
@@ -1438,11 +1505,25 @@ func diagnosisExecOptionsFromContext(ctx context.Context) diagnosisExecOptions {
 	if pingTimeoutMS <= 0 {
 		pingTimeoutMS = 100
 	}
-	return diagnosisExecOptions{
+	opts := diagnosisExecOptions{
 		commandTimeout: timeout,
 		pingTimeoutMS:  pingTimeoutMS,
 		timeoutMessage: diagnosisContextMessage(ctx),
+		roundScope:     businessHealthRoundScopeFromContext(ctx),
+		ctx:            ctx,
 	}
+	if opts.roundScope != nil {
+		opts.pingCount = 1
+	} else {
+		opts.pingCount = manualDiagnosisPingCount
+		if opts.pingTimeoutMS > manualDiagnosisAttemptTimeout {
+			opts.pingTimeoutMS = manualDiagnosisAttemptTimeout
+		}
+		if opts.commandTimeout > manualDiagnosisHopTimeout {
+			opts.commandTimeout = manualDiagnosisHopTimeout
+		}
+	}
+	return opts
 }
 
 func newDiagnosisTimeoutItem(workItem diagnosisWorkItem, message string) map[string]interface{} {
@@ -1630,6 +1711,15 @@ func (h *Handler) appendPathDiagnosis(results *[]map[string]interface{}, nodeCac
 	item["success"] = success
 	item["averageTime"] = asFloat(pingData["averageTime"], 0)
 	item["packetLoss"] = asFloat(pingData["packetLoss"], 100)
+	item["failureRate"] = asFloat(pingData["packetLoss"], 100)
+	if sc := int(asInt64(pingData["successCount"], 0)); sc > 0 || !success {
+		item["successCount"] = sc
+	}
+	if tc := int(asInt64(pingData["totalCount"], 0)); tc > 0 {
+		item["totalCount"] = tc
+	} else if options.pingCount > 0 {
+		item["totalCount"] = options.pingCount
+	}
 
 	message := strings.TrimSpace(asString(pingData["message"]))
 	if success {
@@ -1728,19 +1818,27 @@ func (h *Handler) tcpPingViaNode(nodeID int64, ip string, port int, options diag
 	if pingCount <= 0 {
 		pingCount = 4
 	}
-	res, err := h.sendNodeCommandWithTimeout(nodeID, "TcpPing", map[string]interface{}{
-		"ip":      ipv4,
-		"port":    port,
-		"count":   pingCount,
-		"timeout": options.pingTimeoutMS,
-	}, options.commandTimeout, false, false)
-	if err != nil {
-		return nil, err
+	exec := func() (map[string]interface{}, error) {
+		res, cmdErr := h.sendNodeCommandWithTimeout(nodeID, "TcpPing", map[string]interface{}{
+			"ip":      ipv4,
+			"port":    port,
+			"count":   pingCount,
+			"timeout": options.pingTimeoutMS,
+		}, options.commandTimeout, false, false)
+		if cmdErr != nil {
+			return nil, cmdErr
+		}
+		if res.Data == nil {
+			return nil, errors.New("节点未返回诊断数据")
+		}
+		return res.Data, nil
 	}
-	if res.Data == nil {
-		return nil, errors.New("节点未返回诊断数据")
+	if options.roundScope != nil {
+		// Key strictly on (sourceNodeID, targetIPv4, targetPort) so different ports
+		// on the same host (e.g. multiport NAT ports) are NEVER cross-deduplicated.
+		return options.roundScope.doTCPPing(options.ctx, nodeID, ipv4, port, exec)
 	}
-	return res.Data, nil
+	return exec()
 }
 
 func (h *Handler) tcpPingViaRemoteNode(node *nodeRecord, ip string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {

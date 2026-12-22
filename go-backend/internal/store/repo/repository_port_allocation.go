@@ -80,7 +80,7 @@ func (r *Repository) LockPortNodesTx(tx *gorm.DB, ids []int64) error {
 }
 
 func (r *Repository) usedPortSetTx(tx *gorm.DB, nodeID, excludeForwardID, excludeTunnelID int64, excludeRuntimeIDs ...int64) (map[int]bool, error) {
-	used := map[int]bool{}
+	used := map[int]bool{22: true}
 	var ports []int
 	if err := tx.Model(&model.ForwardPort{}).Where("node_id = ? AND forward_id <> ?", nodeID, excludeForwardID).Pluck("port", &ports).Error; err != nil {
 		return nil, err
@@ -115,7 +115,124 @@ func (r *Repository) usedPortSetTx(tx *gorm.DB, nodeID, excludeForwardID, exclud
 	for _, p := range pending {
 		used[p] = true
 	}
+	var ixLeasePorts []int
+	if err := tx.Model(&model.IXPortLease{}).
+		Where("node_id = ? AND state IN ? AND internal_port > 0", nodeID, []string{"active", "releasing", "pending_release"}).
+		Pluck("internal_port", &ixLeasePorts).Error; err != nil {
+		return nil, err
+	}
+	for _, p := range ixLeasePorts {
+		used[p] = true
+	}
+	var excludedResources []model.IXPortResource
+	if err := tx.Select("internal_port, public_port").
+		Where("node_id = ? AND excluded = ?", nodeID, true).
+		Find(&excludedResources).Error; err != nil {
+		return nil, err
+	}
+	for _, res := range excludedResources {
+		if res.InternalPort > 0 {
+			used[res.InternalPort] = true
+		}
+		if res.PublicPort > 0 {
+			used[res.PublicPort] = true
+		}
+	}
+	var observedPorts []int
+	if err := tx.Model(&model.IXPortObservation{}).
+		Where("node_id = ? AND state IN ? AND internal_port > 0", nodeID, []string{"listening", "in_use", "conflict"}).
+		Pluck("internal_port", &observedPorts).Error; err != nil {
+		return nil, err
+	}
+	for _, p := range observedPorts {
+		used[p] = true
+	}
+	var speedtestPort int
+	if err := tx.Model(&model.Node{}).Select("speedtest_port").Where("id = ?", nodeID).Scan(&speedtestPort).Error; err == nil && speedtestPort > 0 {
+		used[speedtestPort] = true
+	}
 	return used, nil
+}
+
+func (r *Repository) CheckForwardPortAvailability(nodeID int64, port int, currentForwardID int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.CheckForwardPortAvailabilityTx(r.db, nodeID, port, currentForwardID)
+}
+
+func (r *Repository) CheckForwardPortAvailabilityTx(tx *gorm.DB, nodeID int64, port int, currentForwardID int64) error {
+	if tx == nil {
+		return errors.New("database unavailable")
+	}
+	if nodeID <= 0 || port <= 0 {
+		return nil
+	}
+	if port == 22 {
+		return errors.New("端口 22 为 SSH 保留端口，不可分配")
+	}
+	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, 0)
+	if err != nil {
+		return err
+	}
+	for _, reserved := range pendingPorts {
+		if reserved == port {
+			return fmt.Errorf("端口 %d 仍在等待旧运行时清理", port)
+		}
+	}
+	var excludedCount int64
+	if err := tx.Model(&model.IXPortResource{}).
+		Where("node_id = ? AND excluded = ? AND (internal_port = ? OR public_port = ?)", nodeID, true, port, port).
+		Count(&excludedCount).Error; err != nil {
+		return err
+	}
+	if excludedCount > 0 {
+		return fmt.Errorf("端口 %d 已被标记为保留或排除端口", port)
+	}
+	occupied, err := r.HasOtherForwardOnNodePortTx(tx, nodeID, port, currentForwardID)
+	if err != nil {
+		return err
+	}
+	if occupied {
+		return fmt.Errorf("端口 %d 已被其他转发占用", port)
+	}
+	var chainCount int64
+	if err := tx.Model(&model.ChainTunnel{}).
+		Where("node_id = ? AND port = ?", nodeID, port).
+		Count(&chainCount).Error; err != nil {
+		return err
+	}
+	if chainCount > 0 {
+		return fmt.Errorf("端口 %d 已被隧道占用", port)
+	}
+	var shareCount int64
+	if err := tx.Model(&model.PeerShareRuntime{}).
+		Where("node_id = ? AND port = ? AND (status = 1 OR release_pending <> 0)", nodeID, port).
+		Count(&shareCount).Error; err != nil {
+		return err
+	}
+	if shareCount > 0 {
+		return fmt.Errorf("端口 %d 已被共享运行时占用", port)
+	}
+	var leaseCount int64
+	if err := tx.Model(&model.IXPortLease{}).
+		Where("node_id = ? AND internal_port = ? AND state IN ?", nodeID, port, []string{"active", "releasing", "pending_release"}).
+		Count(&leaseCount).Error; err != nil {
+		return err
+	}
+	if leaseCount > 0 {
+		return fmt.Errorf("端口 %d 已被多端口或 IX 业务租约占用", port)
+	}
+	var obsCount int64
+	if err := tx.Model(&model.IXPortObservation{}).
+		Where("node_id = ? AND internal_port = ? AND state IN ?", nodeID, port, []string{"listening", "in_use", "conflict"}).
+		Count(&obsCount).Error; err != nil {
+		return err
+	}
+	if obsCount > 0 {
+		return fmt.Errorf("端口 %d 已被运行时监听占用或存在端口冲突", port)
+	}
+	return nil
 }
 
 // Selection and insert must be in the same transaction after locking all nodes.
@@ -162,7 +279,13 @@ func (r *Repository) selectForwardPortTx(tx *gorm.DB, ids []int64, requested int
 			}
 		}
 		if requested > 0 {
+			if requested == 22 {
+				return 0, errors.New("端口 22 为 SSH 保留端口，不可分配")
+			}
 			if !available[requested] {
+				if availErr := r.CheckForwardPortAvailabilityTx(tx, id, requested, excludeForwardID); availErr != nil {
+					return 0, availErr
+				}
 				return 0, errors.New("端口已占用或不在节点允许范围内")
 			}
 			continue
@@ -223,6 +346,110 @@ func (r *Repository) checkPeerRuntimePortTx(tx *gorm.DB, item *model.PeerShareRu
 	}
 	if used[item.Port] {
 		return errors.New("端口已占用")
+	}
+	return nil
+}
+
+// CheckTunnelNodePortAvailabilityTx validates an explicit tunnel node port (such as an IX fixed port)
+// against port bounds, node allowed port range, SSH reservation, excluded NAT pool entries,
+// other tunnels, active/pending IX port leases, forward ports, peer share runtimes, and live observations.
+func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64, port int, excludeTunnelID int64) error {
+	if tx == nil {
+		return errors.New("database unavailable")
+	}
+	if nodeID <= 0 || port <= 0 {
+		return nil
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("端口 %d 无效，必须在 1-65535 之间", port)
+	}
+	if port == 22 {
+		return errors.New("端口 22 为 SSH 保留端口，不可分配")
+	}
+	var node model.Node
+	if err := tx.Select("id, name, port").Where("id = ?", nodeID).First(&node).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("节点不存在")
+		}
+		return err
+	}
+	if strings.TrimSpace(node.Port) != "" {
+		allowed := parsePortRangeSpec(node.Port)
+		if len(allowed) > 0 {
+			inRange := false
+			for _, p := range allowed {
+				if p == port {
+					inRange = true
+					break
+				}
+			}
+			if !inRange {
+				return fmt.Errorf("端口 %d 超出节点 %s 允许的端口范围（%s）", port, strings.TrimSpace(node.Name), strings.TrimSpace(node.Port))
+			}
+		}
+	}
+	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, excludeTunnelID)
+	if err != nil {
+		return err
+	}
+	for _, reserved := range pendingPorts {
+		if reserved == port {
+			return fmt.Errorf("端口 %d 仍在等待旧运行时清理", port)
+		}
+	}
+	var excludedCount int64
+	if err := tx.Model(&model.IXPortResource{}).
+		Where("node_id = ? AND excluded = ? AND (internal_port = ? OR public_port = ?)", nodeID, true, port, port).
+		Count(&excludedCount).Error; err != nil {
+		return err
+	}
+	if excludedCount > 0 {
+		return fmt.Errorf("端口 %d 已被标记为保留或排除端口", port)
+	}
+	chainQuery := tx.Model(&model.ChainTunnel{}).Where("node_id = ? AND port = ?", nodeID, port)
+	if excludeTunnelID > 0 {
+		chainQuery = chainQuery.Where("tunnel_id <> ?", excludeTunnelID)
+	}
+	var chainCount int64
+	if err := chainQuery.Count(&chainCount).Error; err != nil {
+		return err
+	}
+	if chainCount > 0 {
+		return fmt.Errorf("端口 %d 已被其他隧道占用", port)
+	}
+	var leaseCount int64
+	if err := tx.Model(&model.IXPortLease{}).
+		Where("node_id = ? AND state IN ? AND internal_port = ?", nodeID, []string{"active", "releasing", "pending_release"}, port).
+		Count(&leaseCount).Error; err != nil {
+		return err
+	}
+	if leaseCount > 0 {
+		return fmt.Errorf("端口 %d 已被多端口业务租约占用", port)
+	}
+	var fwdCount int64
+	if err := tx.Model(&model.ForwardPort{}).Where("node_id = ? AND port = ?", nodeID, port).Count(&fwdCount).Error; err != nil {
+		return err
+	}
+	if fwdCount > 0 {
+		return fmt.Errorf("端口 %d 已被单端口转发占用", port)
+	}
+	var peerCount int64
+	if err := tx.Model(&model.PeerShareRuntime{}).
+		Where("node_id = ? AND (status = 1 OR release_pending <> 0) AND port = ?", nodeID, port).
+		Count(&peerCount).Error; err != nil {
+		return err
+	}
+	if peerCount > 0 {
+		return fmt.Errorf("端口 %d 已被共享运行时占用", port)
+	}
+	var obsCount int64
+	if err := tx.Model(&model.IXPortObservation{}).
+		Where("node_id = ? AND state IN ? AND internal_port = ?", nodeID, []string{"listening", "in_use", "conflict"}, port).
+		Count(&obsCount).Error; err != nil {
+		return err
+	}
+	if obsCount > 0 {
+		return fmt.Errorf("端口 %d 已被节点系统监听占用", port)
 	}
 	return nil
 }

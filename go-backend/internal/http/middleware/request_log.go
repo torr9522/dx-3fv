@@ -6,6 +6,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -54,11 +56,41 @@ func (w *statusWriter) Push(target string, opts *http.PushOptions) error {
 	return http.ErrNotSupported
 }
 
+const slowRequestLogThreshold = time.Second
+
+func shouldLogHTTPRequest(path string, status int) bool {
+	if status >= 400 {
+		return true
+	}
+	verbose := strings.ToLower(strings.TrimSpace(os.Getenv("DX3FV_VERBOSE_LOG")))
+	if verbose == "1" || verbose == "true" || verbose == "yes" {
+		return true
+	}
+	switch path {
+	case "/flow/upload", "/flow/config", "/flow/test",
+		"/system-info",
+		"/api/v1/config/list", "/api/v1/config/get", "/api/v1/public/config/get",
+		"/api/v1/node/list", "/api/v1/tunnel/list", "/api/v1/forward/list",
+		"/api/v1/forward-page-group/list", "/api/v1/ix-route/list", "/api/v1/ix-path/list",
+		"/api/v1/ix-port/pool/list", "/api/v1/ix-port/resource/list", "/api/v1/ix-port/lease/list",
+		"/api/v1/business-health/list", "/api/v1/announcement/get",
+		"/api/v1/system/version", "/api/v1/system/upgrade/status", "/api/v1/system/storage",
+		"/api/v1/user/package", "/api/v1/monitor/nodes", "/api/v1/monitor/tunnels":
+		return false
+	default:
+		return true
+	}
+}
+
 func RequestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
-		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, sw.status, time.Since(start).String())
+		elapsed := time.Since(start)
+		isLongLivedWS := r.URL.Path == "/system-info" && sw.status < 400
+		if (!isLongLivedWS && elapsed >= slowRequestLogThreshold) || shouldLogHTTPRequest(r.URL.Path, sw.status) {
+			log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, sw.status, elapsed.String())
+		}
 	})
 }

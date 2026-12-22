@@ -18,6 +18,50 @@ type TrafficSummary struct {
 	TotalFlow      int64 `json:"totalFlow"`
 }
 
+type RuleUsageSummary struct {
+	SinglePortCount    int64 `json:"singlePortCount"`
+	TunnelForwardCount int64 `json:"tunnelForwardCount"`
+	MultiportCount     int64 `json:"multiportCount"`
+	TotalCount         int64 `json:"totalCount"`
+}
+
+func (r *Repository) GetRuleUsageSummary(userID int64, includeAll bool) (RuleUsageSummary, error) {
+	if r == nil || r.db == nil {
+		return RuleUsageSummary{}, errors.New("repository not initialized")
+	}
+
+	type forwardCounts struct {
+		SinglePortCount    int64 `gorm:"column:single_port_count"`
+		TunnelForwardCount int64 `gorm:"column:tunnel_forward_count"`
+	}
+	var counts forwardCounts
+	query := r.db.Model(&model.Forward{}).
+		Select(`COALESCE(SUM(CASE WHEN tunnel_id = 0 THEN 1 ELSE 0 END), 0) AS single_port_count,
+			COALESCE(SUM(CASE WHEN tunnel_id <> 0 THEN 1 ELSE 0 END), 0) AS tunnel_forward_count`)
+	if !includeAll {
+		query = query.Where("user_id = ?", userID)
+	}
+	if err := query.Scan(&counts).Error; err != nil {
+		return RuleUsageSummary{}, err
+	}
+
+	summary := RuleUsageSummary{
+		SinglePortCount:    counts.SinglePortCount,
+		TunnelForwardCount: counts.TunnelForwardCount,
+	}
+	if includeAll {
+		var mpCount int64
+		if err := r.db.Model(&model.IXRoute{}).
+			Where("desired_state <> ?", "deleted").
+			Count(&mpCount).Error; err != nil {
+			return RuleUsageSummary{}, err
+		}
+		summary.MultiportCount = mpCount
+	}
+	summary.TotalCount = summary.SinglePortCount + summary.TunnelForwardCount + summary.MultiportCount
+	return summary, nil
+}
+
 func addTrafficClamped(values ...int64) int64 {
 	var total int64
 	for _, value := range values {
@@ -85,6 +129,7 @@ func (r *Repository) ResetIXRouteFlow(routeID, now int64) error {
 		Updates(map[string]interface{}{
 			"in_flow":          0,
 			"out_flow":         0,
+			"limit_paused":     0,
 			"traffic_reset_at": now,
 			"updated_time":     now,
 		})
@@ -107,12 +152,12 @@ func (r *Repository) ResetAllTraffic(now int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Forward{}).
 			Where("1 = 1").
-			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
+			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "limit_paused": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&model.IXRoute{}).
 			Where("desired_state <> ?", "deleted").
-			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
+			Updates(map[string]interface{}{"in_flow": 0, "out_flow": 0, "limit_paused": 0, "traffic_reset_at": now, "updated_time": now}).Error; err != nil {
 			return err
 		}
 		return nil

@@ -7,13 +7,13 @@ export const getConnectionStatusMeta = (
     case "online":
       return { color: "success", text: "在线" };
     case "connecting":
-      return { color: "primary", text: "连接中" };
+      return { color: "primary", text: "连接异常" };
     case "timeout":
-      return { color: "danger", text: "超时" };
+      return { color: "danger", text: "连接异常" };
     case "pending_registration":
-      return { color: "default", text: "待注册" };
+      return { color: "default", text: "等待接入" };
     case "error":
-      return { color: "danger", text: "异常" };
+      return { color: "danger", text: "连接异常" };
     default:
       return { color: "danger", text: "离线" };
   }
@@ -27,10 +27,11 @@ export const getRuntimeStateText = (state?: string): string => {
     case "degraded":
       return "异常";
     case "stopped":
-      return "已停止";
+      return "未运行";
+    case "syncing":
     case "unverified":
     case "":
-      return "未验证";
+      return "等待同步";
     default:
       return `未知（${state}）`;
   }
@@ -50,4 +51,17 @@ export const getRemoteSyncErrorMessage = (syncError: string): string => {
   }
 
   return `远程同步失败: ${syncError}`;
+};
+
+export const getNodeRoleMeta = (
+  role?: string,
+): { label: string; color: "primary" | "secondary" | "default" } => {
+  switch ((role || "").trim().toLowerCase()) {
+    case "entry":
+      return { label: "前置入口", color: "primary" };
+    case "ix":
+      return { label: "IX中转", color: "secondary" };
+    default:
+      return { label: "未设置", color: "default" };
+  }
 };

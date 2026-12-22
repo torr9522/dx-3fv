@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"fmt"
 	"net"
 	"net/http"
@@ -41,7 +42,9 @@ type ixRouteCreateRequest struct {
 	IXPort             int    `json:"ixPort"`
 	LandingHost        string `json:"landingHost"`
 	LandingPort        int    `json:"landingPort"`
-	ProtocolMode       string `json:"protocolMode"`
+	ProtocolMode       string   `json:"protocolMode"`
+	TrafficLimitGb     *float64 `json:"trafficLimitGb,omitempty"`
+	TrafficLimitBytes  *int64   `json:"trafficLimitBytes,omitempty"`
 }
 
 const ixRouteMigrationOwnerEntry = "ix_route_migration_entry"
@@ -72,6 +75,18 @@ func (h *Handler) ixPathCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "请求参数错误"))
 		return
 	}
+	if item.EntryNodeID > 0 && item.EntryNodeID == item.IXNodeID {
+		response.WriteJSON(w, response.ErrDefault("前置入口节点与 IX 中转节点不能为同一个节点"))
+		return
+	}
+	if err := h.validateNodeRoleForSlot(item.EntryNodeID, repo.NodeRoleEntry); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	if err := h.validateNodeRoleForSlot(item.IXNodeID, repo.NodeRoleIX); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if err := h.repo.CreateIXPathProfile(&item); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -89,6 +104,10 @@ func (h *Handler) ixPathUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.repo.UpdateIXPathProfile(&item); err != nil {
+		if errors.Is(err, repo.ErrIXPathProtocolLocked) {
+			response.WriteJSON(w, response.Err(409, err.Error()))
+			return
+		}
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -137,6 +156,7 @@ func ixRouteProtocols(mode string) ([]string, error) {
 }
 
 func (h *Handler) ixRouteCreate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
 		return
 	}
@@ -145,13 +165,24 @@ func (h *Handler) ixRouteCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "请求参数错误"))
 		return
 	}
+	if request.ScopePathProfileID != nil && (*request.ScopePathProfileID <= 0 || *request.ScopePathProfileID != request.PathProfileID) {
+		response.WriteJSON(w, response.Err(500, "分组路径与提交路径不一致"))
+		return
+	}
+	if existingProfile, pErr := h.repo.GetIXPathProfile(request.PathProfileID); pErr == nil && existingProfile != nil && strings.TrimSpace(existingProfile.ProtocolMode) != "" {
+		reqMode := strings.ToLower(strings.TrimSpace(request.ProtocolMode))
+		if reqMode == "tcp+udp" {
+			reqMode = "tcp_udp"
+		}
+		if reqMode != "" && reqMode != existingProfile.ProtocolMode {
+			response.WriteJSON(w, response.Err(409, "业务协议必须与所属分组协议一致"))
+			return
+		}
+		request.ProtocolMode = existingProfile.ProtocolMode
+	}
 	protocols, err := ixRouteProtocols(request.ProtocolMode)
 	if err != nil {
 		response.WriteJSON(w, response.Err(500, err.Error()))
-		return
-	}
-	if request.ScopePathProfileID != nil && (*request.ScopePathProfileID <= 0 || *request.ScopePathProfileID != request.PathProfileID) {
-		response.WriteJSON(w, response.Err(500, "分组路径与提交路径不一致"))
 		return
 	}
 	profile, err := h.repo.ValidateIXPathProfileForRoute(request.PathProfileID, protocols)
@@ -168,7 +199,12 @@ func (h *Handler) ixRouteCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "落地目标无效: "+err.Error()))
 		return
 	}
-	route := &model.IXRoute{PathProfileID: request.PathProfileID, Name: request.Name, LandingHost: request.LandingHost, LandingPort: request.LandingPort, ProtocolMode: request.ProtocolMode}
+	trafficLimitBytes, _, limitErr := parseBusinessTrafficLimitPtr(request.TrafficLimitGb, request.TrafficLimitBytes)
+	if limitErr != nil {
+		response.WriteJSON(w, response.Err(500, limitErr.Error()))
+		return
+	}
+	route := &model.IXRoute{PathProfileID: request.PathProfileID, Name: request.Name, LandingHost: request.LandingHost, LandingPort: request.LandingPort, ProtocolMode: request.ProtocolMode, TrafficLimitBytes: trafficLimitBytes}
 	if err := h.repo.CreateIXRoute(route); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -429,6 +465,7 @@ func (h *Handler) rollbackIXRouteEdit(migration *model.IXRouteMigration, cause e
 }
 
 func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
 		return
 	}
@@ -457,6 +494,58 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	trafficLimitBytes, hasTrafficLimit, limitErr := parseBusinessTrafficLimitPtr(request.TrafficLimitGb, request.TrafficLimitBytes)
+	if limitErr != nil {
+		response.WriteJSON(w, response.Err(500, limitErr.Error()))
+		return
+	}
+	if current.DesiredState == "paused" {
+		samePortsAndPath := request.PathProfileID == current.PathProfileID &&
+			(request.EntryPort == 0 || request.EntryPort == current.EntryPort) &&
+			(request.IXPort == 0 || request.IXPort == current.IXPublicPort)
+		if samePortsAndPath {
+			newLandingHost := strings.Trim(strings.TrimSpace(request.LandingHost), "[]")
+			if newLandingHost == "" {
+				newLandingHost = current.LandingHost
+			}
+			if strings.ContainsAny(newLandingHost, "/?#") {
+				response.WriteJSON(w, response.Err(500, "落地 IP 或域名无效"))
+				return
+			}
+			if err := validateIPv4OnlyHost(r.Context(), newLandingHost); err != nil {
+				response.WriteJSON(w, response.Err(500, "落地目标无效: "+err.Error()))
+				return
+			}
+			newLandingPort := request.LandingPort
+			if newLandingPort <= 0 {
+				newLandingPort = current.LandingPort
+			}
+			if newLandingPort < 1 || newLandingPort > 65535 {
+				response.WriteJSON(w, response.Err(500, "落地端口无效"))
+				return
+			}
+			newLimit := current.TrafficLimitBytes
+			if hasTrafficLimit {
+				newLimit = trafficLimitBytes
+			}
+			newName := strings.TrimSpace(request.Name)
+			if newName == "" {
+				newName = current.Name
+			}
+			if err := h.repo.UpdatePausedIXRouteMetadata(current.ID, newName, newLandingHost, newLandingPort, newLimit, time.Now().UnixMilli()); err != nil {
+				response.WriteJSON(w, response.Err(-2, err.Error()))
+				return
+			}
+			stored, _ := h.repo.GetIXRoute(current.ID)
+			if stored != nil {
+				// Best-effort runtime refresh while paused; ixRouteResume strictly rebuilds
+				// runtime config before reconciling active state.
+				_ = h.rebuildIXRouteRuntimesFromCurrent(stored, "paused")
+			}
+			response.WriteJSON(w, response.OK(stored))
+			return
+		}
+	}
 	if current.DesiredState != "active" || current.ObservedState != "active" {
 		response.WriteJSON(w, response.Err(-2, "只有已生效的业务可以编辑"))
 		return
@@ -464,6 +553,70 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 	if request.PathProfileID != current.PathProfileID {
 		response.WriteJSON(w, response.Err(-2, "活动业务不能在编辑时更换前置入口到 IX 路径"))
 		return
+	}
+	if existingProfile, pErr := h.repo.GetIXPathProfile(current.PathProfileID); pErr == nil && existingProfile != nil && strings.TrimSpace(existingProfile.ProtocolMode) != "" {
+		reqMode := strings.ToLower(strings.TrimSpace(request.ProtocolMode))
+		if reqMode == "tcp+udp" {
+			reqMode = "tcp_udp"
+		}
+		if reqMode != "" && reqMode != existingProfile.ProtocolMode {
+			response.WriteJSON(w, response.Err(409, "业务协议必须与所属分组协议一致"))
+			return
+		}
+		request.ProtocolMode = existingProfile.ProtocolMode
+		protocols, _ = ixRouteProtocols(request.ProtocolMode)
+	}
+	normReqMode := strings.ToLower(strings.TrimSpace(request.ProtocolMode))
+	if normReqMode == "tcp+udp" {
+		normReqMode = "tcp_udp"
+	}
+	normCurMode := strings.ToLower(strings.TrimSpace(current.ProtocolMode))
+	if normCurMode == "tcp+udp" {
+		normCurMode = "tcp_udp"
+	}
+	runtimeUnchanged := (request.EntryPort == 0 || request.EntryPort == current.EntryPort) &&
+		(request.IXPort == 0 || request.IXPort == current.IXPublicPort) &&
+		strings.TrimSpace(request.LandingHost) == strings.TrimSpace(current.LandingHost) &&
+		request.LandingPort == current.LandingPort &&
+		(normReqMode == "" || normReqMode == normCurMode)
+	if runtimeUnchanged {
+		newName := strings.TrimSpace(request.Name)
+		if newName == "" {
+			newName = current.Name
+		}
+		newLimit := current.TrafficLimitBytes
+		if hasTrafficLimit {
+			newLimit = trafficLimitBytes
+		}
+		now := time.Now().UnixMilli()
+		if err := h.repo.UpdatePausedIXRouteMetadata(current.ID, newName, current.LandingHost, current.LandingPort, newLimit, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		if hasTrafficLimit {
+			if fresh, _ := h.repo.GetIXRoute(current.ID); fresh != nil && fresh.DesiredState == "active" && isBusinessTrafficExceeded(fresh.InFlow, fresh.OutFlow, fresh.TrafficLimitBytes) {
+				_ = h.repo.MarkIXRouteTrafficLimitPaused(current.ID, now)
+				_ = h.setIXRouteDesired(current.ID, "paused")
+			}
+		}
+		stored, _ := h.repo.GetIXRoute(current.ID)
+		response.WriteJSON(w, response.OK(stored))
+		return
+	}
+	profile, err := h.repo.GetIXPathProfile(current.PathProfileID)
+	if err != nil || profile == nil {
+		response.WriteJSON(w, response.Err(-2, "前置入口到 IX 路径不存在"))
+		return
+	}
+	if h.wsServer != nil {
+		if !h.wsServer.IsNodeOnline(profile.EntryNodeID) {
+			response.WriteJSON(w, response.Err(-2, "前置入口节点不在线，无法在线编辑，旧配置保持不变"))
+			return
+		}
+		if !h.wsServer.IsNodeOnline(profile.IXNodeID) {
+			response.WriteJSON(w, response.Err(-2, "IX 中转节点不在线，无法在线编辑，旧配置保持不变"))
+			return
+		}
 	}
 	migration, err := h.repo.BeginIXRouteMigration(current.ID)
 	if err != nil {
@@ -473,11 +626,6 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 	failPreparing := func(cause error) {
 		_ = h.repo.RollbackIXRouteMigration(migration, cause.Error())
 		response.WriteJSON(w, response.Err(-2, cause.Error()))
-	}
-	profile, err := h.repo.GetIXPathProfile(current.PathProfileID)
-	if err != nil || profile == nil {
-		failPreparing(errors.New("前置入口到 IX 路径不存在"))
-		return
 	}
 	oldRuntimes, err := h.repo.ListIXRouteRuntimes(current.ID)
 	if err != nil || len(oldRuntimes) == 0 {
@@ -547,6 +695,22 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, "编辑提交失败: "+errors.Join(err, rollbackErr).Error()))
 		return
 	}
+	limitAutoPaused := false
+	if hasTrafficLimit {
+		now := time.Now().UnixMilli()
+		if err := h.repo.UpdateIXRouteTrafficLimit(current.ID, trafficLimitBytes, now); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		if fresh, _ := h.repo.GetIXRoute(current.ID); fresh != nil && fresh.DesiredState == "active" && isBusinessTrafficExceeded(fresh.InFlow, fresh.OutFlow, fresh.TrafficLimitBytes) {
+			_ = h.repo.MarkIXRouteTrafficLimitPaused(current.ID, now)
+			_ = h.setIXRouteDesired(current.ID, "paused")
+			limitAutoPaused = true
+		}
+	}
+	if !limitAutoPaused {
+		h.onBusinessLifecycleChange(businessHealthTypeIXRoute, current.ID, "path_changed")
+	}
 	stored, _ := h.repo.GetIXRoute(current.ID)
 	response.WriteJSON(w, response.OK(stored))
 }
@@ -604,6 +768,65 @@ func ixRouteServiceConfig(name, protocol, address, target string) map[string]int
 		service["listener"].(map[string]interface{})["metadata"] = map[string]interface{}{"keepAlive": true, "ttl": "30s"}
 	}
 	return service
+}
+
+func (h *Handler) rebuildIXRouteRuntimesFromCurrent(route *model.IXRoute, desiredState string) error {
+	if route == nil {
+		return errors.New("多端口业务不存在")
+	}
+	profile, err := h.repo.GetIXPathProfile(route.PathProfileID)
+	if err != nil || profile == nil {
+		return errors.New("前置入口到 IX 路径不存在")
+	}
+	protocols, err := ixRouteProtocols(route.ProtocolMode)
+	if err != nil {
+		return err
+	}
+	findLeasedResource := func(ownerType string) (model.IXPortResource, error) {
+		leases, lErr := h.repo.ListIXPortLeases(ownerType, route.ID)
+		if lErr != nil {
+			return model.IXPortResource{}, lErr
+		}
+		active := activeProtocolsFromLeases(leases)
+		for _, lease := range active {
+			res, rErr := h.repo.GetIXPortResource(lease.ResourceID)
+			if rErr != nil {
+				return model.IXPortResource{}, rErr
+			}
+			if res != nil {
+				return *res, nil
+			}
+		}
+		return model.IXPortResource{}, errors.New("活动端口资源缺失")
+	}
+	entryResource, err := findLeasedResource(ixRouteOwnerEntry)
+	if err != nil {
+		return err
+	}
+	ixResource, err := findLeasedResource(ixRouteOwnerIX)
+	if err != nil {
+		return err
+	}
+	items, err := h.buildIXRouteRuntimes(route, profile, entryResource, ixResource, protocols)
+	if err != nil {
+		return err
+	}
+	oldRuntimes, _ := h.repo.ListIXRouteRuntimes(route.ID)
+	var generation int64 = 1
+	for _, old := range oldRuntimes {
+		if old.Generation >= generation {
+			generation = old.Generation + 1
+		}
+	}
+	for i := range items {
+		items[i].Generation = generation
+		items[i].DesiredState = desiredState
+		if desiredState == "paused" {
+			items[i].ObservedState = "paused"
+			items[i].Applied = false
+		}
+	}
+	return h.repo.SaveIXRouteRuntimes(items)
 }
 
 func (h *Handler) buildIXRouteRuntimes(route *model.IXRoute, profile *model.IXPathProfile, entryResource, ixResource model.IXPortResource, protocols []string) ([]model.IXRouteRuntime, error) {
@@ -676,12 +899,44 @@ func (h *Handler) reconcileIXRoute(routeID int64) error {
 		}
 	}
 	route, err := h.repo.GetIXRoute(routeID)
-	if err != nil || route == nil {
+	if err != nil {
+		return err
+	}
+	if route == nil {
+		// Self-heal orphan ix_route_runtime rows whose parent ix_route was purged out-of-band.
+		items, listErr := h.repo.ListIXRouteRuntimes(routeID)
+		if listErr == nil && len(items) > 0 {
+			allAbsent := true
+			for _, item := range items {
+				if item.Applied || item.ObservedState != "absent" {
+					allAbsent = false
+					break
+				}
+			}
+			if allAbsent {
+				if purged, pErr := h.repo.DeleteOrphanIXRouteRuntimesByRouteID(routeID); pErr == nil && purged > 0 {
+					log.Printf("ix_route reconcile: self-healed %d orphan runtime rows for missing route_id=%d", purged, routeID)
+					return nil
+				}
+			}
+		}
 		return errors.New("多端口业务不存在")
 	}
 	items, err := h.repo.ListIXRouteRuntimes(routeID)
 	if err != nil {
 		return err
+	}
+	if route.DesiredState == "deleted" && route.ObservedState == "deleted" {
+		allAbsent := true
+		for _, item := range items {
+			if item.Applied || item.DesiredState != "deleted" || item.ObservedState != "absent" {
+				allAbsent = false
+				break
+			}
+		}
+		if allAbsent {
+			return nil
+		}
 	}
 	if len(items) == 0 && route.DesiredState != "deleted" {
 		return errors.New("多端口 Runtime desired state 缺失")
@@ -749,6 +1004,11 @@ func (h *Handler) reconcileIXRoute(routeID int64) error {
 	}
 	switch route.DesiredState {
 	case "paused":
+		event := "paused"
+		if route.LimitPaused == 1 {
+			event = "limit_paused"
+		}
+		h.onBusinessLifecycleChange(businessHealthTypeIXRoute, routeID, event)
 		return h.repo.SetIXRouteState(routeID, "", "paused", "")
 	case "deleted":
 		for _, ownerType := range []string{ixRouteOwnerEntry, ixRouteOwnerIX} {
@@ -757,9 +1017,14 @@ func (h *Handler) reconcileIXRoute(routeID int64) error {
 				return err
 			}
 		}
+		h.onBusinessLifecycleChange(businessHealthTypeIXRoute, routeID, "deleted")
 		return h.repo.SetIXRouteState(routeID, "", "deleted", "")
 	default:
-		return h.repo.SetIXRouteState(routeID, "", "active", "")
+		if err := h.repo.SetIXRouteState(routeID, "", "active", ""); err != nil {
+			return err
+		}
+		h.onBusinessLifecycleChange(businessHealthTypeIXRoute, routeID, "resumed")
+		return nil
 	}
 }
 
@@ -825,12 +1090,45 @@ func (h *Handler) ixRouteMutation(w http.ResponseWriter, r *http.Request, desire
 }
 
 func (h *Handler) ixRoutePause(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	h.ixRouteMutation(w, r, "paused")
 }
 func (h *Handler) ixRouteResume(w http.ResponseWriter, r *http.Request) {
-	h.ixRouteMutation(w, r, "active")
+	defer h.beginConfigAction()()
+	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
+		return
+	}
+	var request ixRouteIDRequest
+	if err := decodeJSON(r.Body, &request); err != nil || request.ID <= 0 {
+		response.WriteJSON(w, response.Err(500, "业务不能为空"))
+		return
+	}
+	route, err := h.repo.GetIXRoute(request.ID)
+	if err != nil || route == nil || route.DesiredState == "deleted" {
+		response.WriteJSON(w, response.Err(-2, "多端口业务不存在"))
+		return
+	}
+	if isBusinessTrafficExceeded(route.InFlow, route.OutFlow, route.TrafficLimitBytes) {
+		response.WriteJSON(w, response.ErrDefault(BusinessTrafficLimitExceededMessage))
+		return
+	}
+	// Rebuild desired runtime config from current DB fields before resuming so
+	// landing/target edits made while paused are applied instead of stale runtime JSON.
+	if err := h.rebuildIXRouteRuntimesFromCurrent(route, "active"); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	_ = h.repo.ClearIXRouteLimitPaused(request.ID, time.Now().UnixMilli())
+	err = h.setIXRouteDesired(request.ID, "active")
+	if err != nil && !shouldDeferTunnelRuntimeApplyError(err) {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	stored, _ := h.repo.GetIXRoute(request.ID)
+	response.WriteJSON(w, response.OK(stored))
 }
 func (h *Handler) ixRouteDelete(w http.ResponseWriter, r *http.Request) {
+	defer h.beginConfigAction()()
 	h.ixRouteMutation(w, r, "deleted")
 }
 

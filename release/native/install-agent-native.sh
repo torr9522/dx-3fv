@@ -19,13 +19,28 @@ version=$(sed -n 's/^VERSION=//p' "$release_dir/MANIFEST")
 test -n "$version"
 
 install -d -m 0755 /opt/dx-3fv-agent/releases /etc/dx-3fv-agent
+install -d -m 0750 /var/log/dx-3fv-agent
 target="/opt/dx-3fv-agent/releases/dx-3fv-agent-$version"
-test ! -e "$target"
+if [[ -e "$target" ]]; then
+  if [[ "${DX3FV_ALLOW_REINSTALL:-0}" == "1" ]]; then
+    systemctl stop dx-3fv-agent.service >/dev/null 2>&1 || true
+    rm -rf -- "$target"
+  else
+    printf 'Target agent release already exists: %s (set DX3FV_ALLOW_REINSTALL=1 to replace)\n' "$target" >&2
+    exit 1
+  fi
+fi
 install -d -m 0755 "$target"
 install -m 0755 "$release_dir/bin/dx-3fv-agent" "$target/dx-3fv-agent"
 install -m 0600 "$agent_config" "$target/config.json"
 install -m 0600 "$release_dir/deploy/agent-gost.json" "$target/gost.json"
 install -m 0644 "$release_dir/deploy/dx-3fv-agent.service" /etc/systemd/system/dx-3fv-agent.service
+if [[ -d /etc/logrotate.d && -f "$release_dir/deploy/dx-3fv-agent.logrotate" ]]; then
+  install -m 0644 "$release_dir/deploy/dx-3fv-agent.logrotate" /etc/logrotate.d/dx-3fv-agent
+fi
+if [[ -d /etc/cron.daily && -f "$release_dir/scripts/dx-3fv-log-cleanup.sh" ]]; then
+  install -m 0755 "$release_dir/scripts/dx-3fv-log-cleanup.sh" /etc/cron.daily/dx-3fv-log-cleanup
+fi
 ln -sfn "$target" /opt/dx-3fv-agent/current
 systemctl daemon-reload
 systemctl enable --now dx-3fv-agent.service

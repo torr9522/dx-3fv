@@ -757,7 +757,7 @@ export function TunnelMonitorView({
   const [qualityLoading, setQualityLoading] = useState(false);
   const qualityTimerRef = useRef<number | null>(null);
   const [monitorTunnelQualityEnabled, setMonitorTunnelQualityEnabled] =
-    useState(true);
+    useState(false);
   const [tunnelQualityIntervalSec, setTunnelQualityIntervalSec] = useState(
     DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC,
   );
@@ -828,7 +828,7 @@ export function TunnelMonitorView({
     setMonitorTunnelQualityEnabled(
       typeof enabledResponse?.data?.value === "string"
         ? enabledResponse.data.value === "true"
-        : true,
+        : false,
     );
     setTunnelQualityIntervalSec(
       parseTunnelQualityIntervalSeconds(intervalResponse?.data?.value),

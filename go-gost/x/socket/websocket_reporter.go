@@ -19,9 +19,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/x/config"
+	"github.com/go-gost/x/registry"
 	"github.com/go-gost/x/internal/util/crypto"
 	"github.com/go-gost/x/service"
 	"github.com/gorilla/websocket"
@@ -119,10 +121,22 @@ type TcpPingResponse struct {
 	IP           string  `json:"ip"`
 	Port         int     `json:"port"`
 	Success      bool    `json:"success"`
-	AverageTime  float64 `json:"averageTime"` // 平均连接时间(ms)
-	PacketLoss   float64 `json:"packetLoss"`  // 连接失败率(%)
+	AverageTime  float64 `json:"averageTime"`  // 成功样本的平均连接时间(ms)
+	PacketLoss   float64 `json:"packetLoss"`   // TCP 连接失败率(%)
+	SuccessCount int     `json:"successCount"` // 成功次数
+	TotalCount   int     `json:"totalCount"`   // 总尝试次数
 	ErrorMessage string  `json:"errorMessage,omitempty"`
 	RequestId    string  `json:"requestId,omitempty"`
+}
+
+// CheckServiceRequest verifies in-memory GOST service/listener presence without
+// opening loopback TCP sockets.
+type CheckServiceRequest struct {
+	Names []string `json:"names"`
+}
+
+type CheckServiceResponse struct {
+	Statuses map[string]bool `json:"statuses"`
 }
 
 // EchoProbeRequest verifies application payload through a controlled TCP or
@@ -177,10 +191,12 @@ const (
 )
 
 type WebSocketReporter struct {
+	speedtest agentSpeedtestState
 	// Per-reporter upgrade dependencies keep staging and process launch isolated.
-	upgradeBinaryPath   string
-	startUpgradeRestart func(string, string) error
-	detectAgentManager  func() (agentServiceManager, error)
+	upgradeBinaryPath     string
+	startUpgradeRestart   func(string, string) error
+	detectAgentManager    func() (agentServiceManager, error)
+	validateUpgradeBinary func(string) error
 
 	url               string
 	addr              string // 保存服务器地址
@@ -203,6 +219,7 @@ type WebSocketReporter struct {
 	tcpPingSem        chan struct{}     // 限制诊断探测并发，避免离线目标耗尽连接
 	readCommandSem    chan struct{}     // 限制只读命令并发，避免诊断请求耗尽资源
 	mutationQueue     chan CommandMessage
+	mutationPending   atomic.Int32      // DX3FV-0264: 待执行/执行中的配置写命令计数，用于让读探测主动降载让路
 	workers           sync.WaitGroup
 }
 
@@ -239,8 +256,14 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 	}
 }
 
+const maxConcurrentTCPPingsDuringMutation = 4
+
 func (w *WebSocketReporter) tryAcquireTCPPingSlot() bool {
 	if w == nil || w.tcpPingSem == nil {
+		return false
+	}
+	// DX3FV-0264: Yield headroom to user configuration mutations while pending/active.
+	if w.mutationPending.Load() > 0 && len(w.tcpPingSem) >= maxConcurrentTCPPingsDuringMutation {
 		return false
 	}
 	select {
@@ -507,6 +530,81 @@ func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string) (*
 	}
 
 	return nil, "", fmt.Errorf("连接WebSocket失败（已尝试%d种协议）: %s", len(candidates), strings.Join(errs, " | "))
+}
+
+
+func sanitizeSensitiveValue(v interface{}) interface{} {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(val))
+		for k, sub := range val {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "password" || lk == "secret" || lk == "token" || lk == "authtoken" || lk == "apikey" || lk == "api_key" {
+				if sub != nil && fmt.Sprint(sub) != "" {
+					out[k] = "***"
+					continue
+				}
+			}
+			out[k] = sanitizeSensitiveValue(sub)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(val))
+		for i, sub := range val {
+			out[i] = sanitizeSensitiveValue(sub)
+		}
+		return out
+	case string:
+		if strings.Contains(val, "://") && (strings.Contains(val, "secret=") || strings.Contains(val, "token=")) {
+			if u, err := url.Parse(val); err == nil {
+				q := u.Query()
+				changed := false
+				for _, key := range []string{"secret", "token", "password"} {
+					if q.Get(key) != "" {
+						q.Set(key, "***")
+						changed = true
+					}
+				}
+				if changed {
+					u.RawQuery = q.Encode()
+					return u.String()
+				}
+			}
+		}
+		return val
+	default:
+		return v
+	}
+}
+
+
+func isVerboseAgentLogEnabled() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("DX3FV_VERBOSE_LOG")))
+	return raw == "1" || raw == "true" || raw == "yes"
+}
+
+func shouldLogIncomingCommand(cmdType string) bool {
+	if isVerboseAgentLogEnabled() {
+		return true
+	}
+	switch strings.TrimSpace(cmdType) {
+	case "TcpPing", "UdpPing", "GetService", "CheckService", "Ping", "Heartbeat":
+		return false
+	default:
+		return true
+	}
+}
+
+func sanitizeCommandLogJSON(jsonBytes []byte) string {
+	var parsed interface{}
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		return string(jsonBytes)
+	}
+	redacted, err := json.Marshal(sanitizeSensitiveValue(parsed))
+	if err != nil {
+		return string(jsonBytes)
+	}
+	return string(redacted)
 }
 
 func sanitizeWebSocketURL(rawURL string) string {
@@ -790,7 +888,9 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 
 		if err := json.Unmarshal(message, &compressedMsg); err == nil && compressedMsg.Compressed {
 			// 处理压缩消息
-			fmt.Printf("📥 收到压缩消息，正在解压...\n")
+			if isVerboseAgentLogEnabled() {
+				fmt.Printf("📥 收到压缩消息，正在解压...\n")
+			}
 
 			// 解压数据
 			gzipReader, err := gzip.NewReader(bytes.NewReader(compressedMsg.Data))
@@ -848,11 +948,14 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 // persisted config or interleave service lifecycle operations.
 func (w *WebSocketReporter) dispatchCommand(cmd CommandMessage) {
 	if isMutationCommand(cmd.Type) {
+		w.mutationPending.Add(1)
 		select {
 		case w.mutationQueue <- cmd:
 		case <-w.ctx.Done():
+			w.mutationPending.Add(-1)
 			w.sendCommandFailure(cmd, "Agent is shutting down")
 		default:
+			w.mutationPending.Add(-1)
 			w.sendCommandFailure(cmd, "运行时配置命令队列已满，请稍后重试")
 		}
 		return
@@ -877,7 +980,10 @@ func (w *WebSocketReporter) runMutationCommands() {
 		case <-w.ctx.Done():
 			return
 		case cmd := <-w.mutationQueue:
-			w.routeCommandSafely(cmd)
+			func() {
+				defer w.mutationPending.Add(-1)
+				w.routeCommandSafely(cmd)
+			}()
 		}
 	}
 }
@@ -932,15 +1038,22 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 			return
 		}
 	}
-	jsonBytes, errs := json.Marshal(cmd)
-	if errs != nil {
-		fmt.Println("Error marshaling JSON:", errs)
-		return
+	if shouldLogIncomingCommand(cmd.Type) {
+		if isVerboseAgentLogEnabled() {
+			jsonBytes, errs := json.Marshal(cmd)
+			if errs != nil {
+				fmt.Println("Error marshaling JSON:", errs)
+				return
+			}
+			fmt.Println("🔔 收到命令: ", sanitizeCommandLogJSON(jsonBytes))
+		} else {
+			fmt.Printf("[%s] 🔔 收到命令: type=%s requestId=%s\n", time.Now().Format("2006-01-02 15:04:05.000"), cmd.Type, cmd.RequestId)
+		}
 	}
-
-	fmt.Println("🔔 收到命令: ", string(jsonBytes))
 	var err error
 	var response CommandResponse
+	var speedtestTaskID string
+	var postAckStart func()
 
 	// 传递 requestId
 	response.RequestId = cmd.RequestId
@@ -1027,6 +1140,13 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		echoResult, err = w.handleEchoProbe(cmd.Data)
 		response.Data = echoResult
 
+	// CheckService verifies whether named GOST services are registered (read-only, no loopback dial)
+	case "CheckService":
+		var checkSvcResult CheckServiceResponse
+		checkSvcResult, err = w.handleCheckService(cmd.Data)
+		response.Type = "CheckServiceResponse"
+		response.Data = checkSvcResult
+
 	// Service monitor check (read-only)
 	case "ServiceMonitorCheck":
 		var checkResult ServiceMonitorCheckResult
@@ -1051,6 +1171,24 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		response.Type = "RollbackAgentResponse"
 		// needSaveConfig = false (默认值)
 
+	case "PortProbe":
+		var probeRes PortProbeResponse
+		probeRes, err = w.handlePortProbe(cmd.Data)
+		response.Type = "PortProbeResponse"
+		response.Data = probeRes
+
+	case "SpeedtestListen":
+		err = w.handleSpeedtestListen(cmd.Data)
+		response.Type = "SpeedtestListenResponse"
+
+	case "SpeedtestRun":
+		speedtestTaskID, postAckStart, err = w.handleSpeedtestRun(cmd.Data)
+		response.Type = "SpeedtestRunResponse"
+
+	case "SpeedtestStop":
+		err = w.handleSpeedtestStop(cmd.Data)
+		response.Type = "SpeedtestStopResponse"
+
 	default:
 		err = fmt.Errorf("未知命令类型: %s", cmd.Type)
 		response.Type = "UnknownCommandResponse"
@@ -1065,7 +1203,15 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		response.Message = "OK"
 	}
 
-	w.sendResponse(response)
+	if sendErr := w.sendResponseWithError(response); sendErr != nil {
+		if speedtestTaskID != "" {
+			w.speedtest.clear(speedtestTaskID)
+		}
+		return
+	}
+	if err == nil && postAckStart != nil {
+		go postAckStart()
+	}
 }
 
 // Service 命令处理函数
@@ -1183,7 +1329,7 @@ func (w *WebSocketReporter) handleUpdateChain(data interface{}) error {
 	}
 
 	// 尝试解析为更新请求格式
-	if err := json.Unmarshal(jsonData, &updateReq); err != nil {
+	if err := json.Unmarshal(jsonData, &updateReq); err != nil || strings.TrimSpace(updateReq.Chain) == "" {
 		// 如果失败，可能是直接的ChainConfig，从name字段获取chain名称
 		var chainConfig config.ChainConfig
 		if err := json.Unmarshal(jsonData, &chainConfig); err != nil {
@@ -1251,7 +1397,7 @@ func (w *WebSocketReporter) handleUpdateLimiter(data interface{}) error {
 	}
 
 	// 尝试解析为更新请求格式
-	if err := json.Unmarshal(jsonData, &updateReq); err != nil {
+	if err := json.Unmarshal(jsonData, &updateReq); err != nil || strings.TrimSpace(updateReq.Limiter) == "" {
 		// 如果失败，可能是直接的LimiterConfig，从name字段获取limiter名称
 		var limiterConfig config.LimiterConfig
 		if err := json.Unmarshal(jsonData, &limiterConfig); err != nil {
@@ -1316,7 +1462,7 @@ func (w *WebSocketReporter) handleUpdateCLimiter(data interface{}) error {
 		Data    config.LimiterConfig `json:"data"`
 	}
 
-	if err := json.Unmarshal(jsonData, &updateReq); err != nil {
+	if err := json.Unmarshal(jsonData, &updateReq); err != nil || strings.TrimSpace(updateReq.Limiter) == "" {
 		var limiterConfig config.LimiterConfig
 		if err := json.Unmarshal(jsonData, &limiterConfig); err != nil {
 			return fmt.Errorf("解析更新请求失败: %v", err)
@@ -1456,17 +1602,41 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	downloadURL := strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH)
 	checksumURL := strings.ReplaceAll(req.ChecksumURL, "{ARCH}", runtime.GOARCH)
 
+	// Fetch expected SHA256 before downloading the large binary so short/slow WAN links
+	// fail fast on invalid tokens and never expire the signed URL after a long transfer.
+	w.sendUpgradeProgress("verifying", 0, "获取校验信息...")
+	checksumResp, err := agentUpgradeChecksumClient.Get(checksumURL)
+	if err != nil {
+		return fmt.Errorf("下载校验文件失败: %w", err)
+	}
+	defer checksumResp.Body.Close()
+	if checksumResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载校验文件失败, HTTP状态码: %d", checksumResp.StatusCode)
+	}
+	const maxChecksumBytes = 4096
+	checksumBody, err := io.ReadAll(io.LimitReader(checksumResp.Body, maxChecksumBytes+1))
+	if err != nil {
+		return fmt.Errorf("读取校验文件失败: %w", err)
+	}
+	if len(checksumBody) > maxChecksumBytes {
+		return fmt.Errorf("校验文件过大: 最大 %d bytes", maxChecksumBytes)
+	}
+	expectedHash, err := parseUpgradeChecksum(checksumBody)
+	if err != nil {
+		return err
+	}
+
 	w.sendUpgradeProgress("downloading", 0, "开始下载升级包...")
-	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
+	fmt.Printf("📦 开始下载升级包: %s\n", sanitizeSensitiveValue(downloadURL))
 
 	// 下载新版本二进制
 	binaryPath := w.upgradeBinaryPath
 	if binaryPath == "" {
-		binaryPath = "/etc/flux_agent/flux_agent"
+		binaryPath = defaultAgentBinaryPath()
 	}
 	tmpPath := binaryPath + ".new"
 
-	resp, err := http.Get(downloadURL)
+	resp, err := agentUpgradeDownloadClient.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("下载升级包失败: %v", err)
 	}
@@ -1531,33 +1701,23 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	w.sendUpgradeProgress("downloading", 100, fmt.Sprintf("下载完成 (%d bytes)", downloaded))
 
-	// Every checksum failure must abort before installation.
-	w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
-	checksumResp, err := http.Get(checksumURL)
-	if err != nil {
-		return fmt.Errorf("下载校验文件失败: %w", err)
-	}
-	defer checksumResp.Body.Close()
-	if checksumResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载校验文件失败, HTTP状态码: %d", checksumResp.StatusCode)
-	}
-	const maxChecksumBytes = 4096
-	checksumBody, err := io.ReadAll(io.LimitReader(checksumResp.Body, maxChecksumBytes+1))
-	if err != nil {
-		return fmt.Errorf("读取校验文件失败: %w", err)
-	}
-	if len(checksumBody) > maxChecksumBytes {
-		return fmt.Errorf("校验文件过大: 最大 %d bytes", maxChecksumBytes)
-	}
-	expectedHash, err := parseUpgradeChecksum(checksumBody)
-	if err != nil {
-		return err
-	}
+	// Verify downloaded binary against pre-fetched SHA256 before installation.
+	w.sendUpgradeProgress("verifying", 50, "校验文件完整性...")
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(expectedHash, actualHash) {
 		return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
 	}
 	w.sendUpgradeProgress("verifying", 100, "校验通过")
+
+	validator := w.validateUpgradeBinary
+	if validator == nil && w.upgradeBinaryPath == "" {
+		validator = validateAgentBinaryELFForCurrentArch
+	}
+	if validator != nil {
+		if err := validator(tmpPath); err != nil {
+			return fmt.Errorf("升级包二进制校验失败: %w", err)
+		}
+	}
 
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		return fmt.Errorf("设置执行权限失败: %v", err)
@@ -1586,7 +1746,7 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 	binaryPath := w.upgradeBinaryPath
 	if binaryPath == "" {
-		binaryPath = "/etc/flux_agent/flux_agent"
+		binaryPath = defaultAgentBinaryPath()
 	}
 	startRestart, err := w.agentRestartLauncher(false)
 	if err != nil {
@@ -1598,6 +1758,16 @@ func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 	staged, err := stageAgentCopy(binaryPath+".old", binaryPath)
 	if err != nil {
 		return fmt.Errorf("准备回退备份失败: %w", err)
+	}
+	validator := w.validateUpgradeBinary
+	if validator == nil && w.upgradeBinaryPath == "" {
+		validator = validateAgentBinaryELFForCurrentArch
+	}
+	if validator != nil {
+		if err := validator(staged); err != nil {
+			_ = os.Remove(staged)
+			return fmt.Errorf("回退备份二进制无效: %w", err)
+		}
 	}
 	if err := startRestart(staged, binaryPath); err != nil {
 		_ = os.Remove(staged)
@@ -1638,7 +1808,10 @@ func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0600)
 }
 
 // handleCall 处理服务端的call回调消息
@@ -1680,18 +1853,22 @@ func (w *WebSocketReporter) handleCall(data interface{}) error {
 
 // sendResponse 发送响应消息到服务端
 func (w *WebSocketReporter) sendResponse(response CommandResponse) {
+	_ = w.sendResponseWithError(response)
+}
+
+func (w *WebSocketReporter) sendResponseWithError(response CommandResponse) error {
 	w.connMutex.Lock()
 	defer w.connMutex.Unlock()
 
 	if w.conn == nil || !w.connected {
 		fmt.Printf("❌ 无法发送响应：连接未建立\n")
-		return
+		return fmt.Errorf("websocket not connected")
 	}
 
 	jsonData, err := json.Marshal(response)
 	if err != nil {
 		fmt.Printf("❌ 序列化响应失败: %v\n", err)
-		return
+		return err
 	}
 
 	messageData := w.encryptPayload(jsonData)
@@ -1711,7 +1888,9 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
 		fmt.Printf("❌ 发送响应失败: %v\n", err)
 		w.connected = false
+		return err
 	}
+	return nil
 }
 
 // sendErrorResponse 发送错误响应
@@ -1926,21 +2105,33 @@ func (w *WebSocketReporter) handleTcpPing(data interface{}) (TcpPingResponse, er
 		}, nil
 	}
 
-	// 设置默认值
+	// 设置默认值与安全上限
 	if req.Count <= 0 {
 		req.Count = 4
+	}
+	if req.Count > 10 {
+		req.Count = 10
 	}
 	if req.Timeout <= 0 {
 		req.Timeout = 5000 // 默认5秒超时
 	}
+	if req.Timeout < 200 {
+		req.Timeout = 200
+	}
+	if req.Timeout > 10000 {
+		req.Timeout = 10000
+	}
 
-	// 执行TCP ping操作
-	avgTime, packetLoss, err := tcpPingHost(req.IP, req.Port, req.Count, req.Timeout)
+	// 执行TCP ping操作（仅统计成功样本的平均耗时）
+	avgTime, failureRate, successCount, err := tcpPingHost(req.IP, req.Port, req.Count, req.Timeout)
 
 	response := TcpPingResponse{
-		IP:        req.IP,
-		Port:      req.Port,
-		RequestId: req.RequestId,
+		IP:           req.IP,
+		Port:         req.Port,
+		SuccessCount: successCount,
+		TotalCount:   req.Count,
+		PacketLoss:   failureRate,
+		RequestId:    req.RequestId,
 	}
 
 	if err != nil {
@@ -1949,10 +2140,29 @@ func (w *WebSocketReporter) handleTcpPing(data interface{}) (TcpPingResponse, er
 	} else {
 		response.Success = true
 		response.AverageTime = avgTime
-		response.PacketLoss = packetLoss
 	}
 
 	return response, nil
+}
+
+func (w *WebSocketReporter) handleCheckService(data interface{}) (CheckServiceResponse, error) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return CheckServiceResponse{}, fmt.Errorf("序列化CheckService请求失败: %v", err)
+	}
+	var req CheckServiceRequest
+	if err := json.Unmarshal(encoded, &req); err != nil {
+		return CheckServiceResponse{}, fmt.Errorf("解析CheckService请求失败: %v", err)
+	}
+	statuses := make(map[string]bool, len(req.Names))
+	for _, rawName := range req.Names {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		statuses[name] = registry.ServiceRegistry().Get(name) != nil
+	}
+	return CheckServiceResponse{Statuses: statuses}, nil
 }
 
 func (w *WebSocketReporter) handleUdpPing(data interface{}) (TcpPingResponse, error) {
@@ -2279,78 +2489,84 @@ func icmpPing(target string, timeout time.Duration) (time.Duration, error) {
 	}
 }
 
-// tcpPingHost 执行TCP连接测试，返回平均连接时间和失败率
-func tcpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, error) {
+// tcpPingHost 执行IPv4优先的TCP连接测试，返回成功样本平均连接时间、连接失败率、成功次数和错误。
+func tcpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, int, error) {
 	var totalTime float64
 	var successCount int
+	var lastErr error
 
 	timeout := time.Duration(timeoutMs) * time.Millisecond
+	dialNetwork := "tcp4"
+	resolvedIP := strings.Trim(strings.TrimSpace(ip), "[]")
 
-	// 使用net.JoinHostPort来正确处理IPv4、IPv6和域名
-	// 它会自动为IPv6地址添加方括号
-	target := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
-
-	fmt.Printf("🔍 开始TCP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
-
-	// 如果是域名，先解析一次DNS，避免每次连接都重新解析导致延迟累加
-	if net.ParseIP(ip) == nil {
-		// 是域名，需要解析
-		fmt.Printf("🔍 检测到域名，正在解析DNS...\n")
-		dnsStart := time.Now()
-
-		addrs, err := net.LookupHost(ip)
-		dnsDuration := time.Since(dnsStart)
-
-		if err != nil {
-			return 0, 100.0, fmt.Errorf("DNS解析失败: %v", err)
+	if parsed := net.ParseIP(resolvedIP); parsed != nil {
+		if parsed.To4() == nil {
+			dialNetwork = "tcp6"
 		}
-		if len(addrs) == 0 {
-			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
-		}
-
-		fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
-			dnsDuration.Seconds()*1000, len(addrs), addrs)
-
-		// 使用第一个解析到的IP进行测试
-		target = net.JoinHostPort(addrs[0], fmt.Sprintf("%d", port))
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
 	} else {
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", resolvedIP)
+		cancel()
+		if err != nil {
+			return 0, 100.0, 0, fmt.Errorf("DNS解析IPv4失败: %v", err)
+		}
+		picked := ""
+		for _, candidate := range ips {
+			if v4 := candidate.To4(); v4 != nil {
+				picked = v4.String()
+				break
+			}
+		}
+		if picked == "" {
+			return 0, 100.0, 0, fmt.Errorf("未解析到可用IPv4地址")
+		}
+		resolvedIP = picked
+	}
+
+	target := net.JoinHostPort(resolvedIP, fmt.Sprintf("%d", port))
+	if isVerboseAgentLogEnabled() {
+		fmt.Printf("🔍 开始TCP ping测试: %s (%s)，次数: %d，超时: %dms\n", target, dialNetwork, count, timeoutMs)
 	}
 
 	for i := 0; i < count; i++ {
 		start := time.Now()
-
-		// 创建带超时的TCP连接
-		conn, err := net.DialTimeout("tcp", target, timeout)
-
+		conn, err := net.DialTimeout(dialNetwork, target, timeout)
 		elapsed := time.Since(start)
 
 		if err != nil {
-			fmt.Printf("  第%d次连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+			lastErr = err
+			if isVerboseAgentLogEnabled() {
+				fmt.Printf("  第%d次连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+			}
 		} else {
-			fmt.Printf("  第%d次连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			if isVerboseAgentLogEnabled() {
+				fmt.Printf("  第%d次连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			}
 			conn.Close()
-			totalTime += elapsed.Seconds() * 1000 // 转换为毫秒
+			totalTime += elapsed.Seconds() * 1000
 			successCount++
 		}
 
-		// 如果不是最后一次，等待一下再进行下次测试
 		if i < count-1 {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 
 	if successCount == 0 {
-		return 0, 100.0, fmt.Errorf("所有TCP连接尝试都失败")
+		if lastErr != nil {
+			return 0, 100.0, 0, lastErr
+		}
+		return 0, 100.0, 0, fmt.Errorf("TCP连接全部失败")
 	}
 
 	avgTime := totalTime / float64(successCount)
-	packetLoss := float64(count-successCount) / float64(count) * 100
+	failureRate := float64(count-successCount) / float64(count) * 100
 
-	fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
+	if isVerboseAgentLogEnabled() {
+		fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，连接失败率 %.1f%% (%d/%d)\n", avgTime, failureRate, successCount, count)
+	}
 
-	return avgTime, packetLoss, nil
+	return avgTime, failureRate, successCount, nil
 }
 
 func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, error) {
@@ -2360,10 +2576,14 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	target := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
 
-	fmt.Printf("🔍 开始UDP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
+	if isVerboseAgentLogEnabled() {
+		fmt.Printf("🔍 开始UDP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
+	}
 
 	if net.ParseIP(ip) == nil {
-		fmt.Printf("🔍 检测到域名，正在解析DNS...\n")
+		if isVerboseAgentLogEnabled() {
+			fmt.Printf("🔍 检测到域名，正在解析DNS...\n")
+		}
 		dnsStart := time.Now()
 
 		addrs, err := net.LookupHost(ip)
@@ -2376,13 +2596,19 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
 		}
 
-		fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
-			dnsDuration.Seconds()*1000, len(addrs), addrs)
+		if isVerboseAgentLogEnabled() {
+			fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
+				dnsDuration.Seconds()*1000, len(addrs), addrs)
+		}
 
 		target = net.JoinHostPort(addrs[0], fmt.Sprintf("%d", port))
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		if isVerboseAgentLogEnabled() {
+			fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		}
 	} else {
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		if isVerboseAgentLogEnabled() {
+			fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		}
 	}
 
 	addr, err := net.ResolveUDPAddr("udp", target)
@@ -2398,9 +2624,13 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 		elapsed := time.Since(start)
 
 		if err != nil {
-			fmt.Printf("  第%d次UDP连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+			if isVerboseAgentLogEnabled() {
+				fmt.Printf("  第%d次UDP连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
+			}
 		} else {
-			fmt.Printf("  第%d次UDP连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			if isVerboseAgentLogEnabled() {
+				fmt.Printf("  第%d次UDP连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			}
 			conn.Close()
 			totalTime += elapsed.Seconds() * 1000
 			successCount++
@@ -2418,7 +2648,9 @@ func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float6
 	avgTime := totalTime / float64(successCount)
 	packetLoss := float64(count-successCount) / float64(count) * 100
 
-	fmt.Printf("✅ UDP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
+	if isVerboseAgentLogEnabled() {
+		fmt.Printf("✅ UDP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
+	}
 
 	return avgTime, packetLoss, nil
 }
@@ -2484,4 +2716,31 @@ func (w *WebSocketReporter) processDurationInData(data interface{}) interface{} 
 	default:
 		return v
 	}
+}
+
+func defaultAgentBinaryPath() string {
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		if info, statErr := os.Stat(exe); statErr == nil && info.Mode().IsRegular() {
+			return exe
+		}
+	}
+	if info, err := os.Stat("/opt/dx-3fv-agent/current/dx-3fv-agent"); err == nil && info.Mode().IsRegular() {
+		return "/opt/dx-3fv-agent/current/dx-3fv-agent"
+	}
+	return "/etc/flux_agent/flux_agent"
+}
+
+
+func (w *WebSocketReporter) sendRawMessage(jsonBytes []byte) {
+	if w == nil || len(jsonBytes) == 0 {
+		return
+	}
+	w.connMutex.Lock()
+	defer w.connMutex.Unlock()
+	if !w.connected || w.conn == nil {
+		return
+	}
+	out := w.encryptPayload(jsonBytes)
+	_ = w.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = w.conn.WriteMessage(websocket.TextMessage, out)
 }

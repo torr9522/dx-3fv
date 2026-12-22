@@ -58,13 +58,15 @@ export const getDiagnosisStatusDisplay = (status: unknown): StatusDisplay => {
     case "PASS":
       return { text: "正常", color: "success" };
     case "FAIL":
-      return { text: "检测失败", color: "danger" };
+      return { text: "故障", color: "danger" };
+    case "TCP_NOT_APPLICABLE":
+      return { text: "TCP 不适用", color: "default" };
     case "UNVERIFIED":
       return { text: "未验证", color: "warning" };
     case "NOT_PROBED":
       return { text: "未检测", color: "default" };
     case "RUNNING":
-      return { text: "检测中", color: "primary" };
+      return { text: "探测中", color: "primary" };
     default:
       return unknown(status);
   }
@@ -99,31 +101,55 @@ export const getLeaseStatusDisplay = (status: unknown): StatusDisplay => {
   }
 };
 
-export const getHealthStatusDisplay = (status: unknown, failureStreak = 0, successStreak = 0, failureReason = ""): StatusDisplay => {
+export const getHealthStatusDisplay = (
+  status: unknown,
+  failureStreak = 0,
+  successStreak = 0,
+  failureReason = "",
+): StatusDisplay => {
   switch (String(status ?? "").trim().toLowerCase()) {
     case "healthy":
       return { text: "正常", color: "success" };
     case "degraded":
-      return { text: `检测异常（${Math.max(1, failureStreak)}/2）`, color: "warning" };
+      return {
+        text: `异常确认中（${Math.max(1, failureStreak)}/2）`,
+        color: "warning",
+      };
     case "timeout":
-      return { text: "超时", color: "danger" };
+      return { text: "故障", color: "danger" };
+    case "offline":
+      return { text: "节点离线", color: "danger" };
+    case "stale":
+      return { text: "结果已过期", color: "warning" };
+    case "paused":
+      return { text: "已暂停", color: "default" };
     case "recovering":
-      return { text: `恢复确认中（${Math.max(1, successStreak)}/2）`, color: "primary" };
+      return {
+        text: `恢复确认中（${Math.max(1, successStreak)}/2）`,
+        color: "primary",
+      };
     case "partial":
       return { text: "部分验证", color: "warning" };
     case "unverified":
       if (failureReason.includes("TCP 不适用")) {
-        return { text: "TCP 不适用/未检测", color: "default" };
+        return { text: "TCP 不适用", color: "default" };
       }
-      return { text: "未验证", color: "warning" };
+      return { text: "TCP 不适用", color: "default" };
     case "checking":
-      return { text: "检测中", color: "primary" };
+      return { text: "探测中", color: "primary" };
     case "waiting":
     case "":
-      return { text: "等待检测", color: "default" };
+      return { text: "等待探测", color: "default" };
     default:
       return unknown(status);
   }
+};
+
+export const getLatencyToneClass = (latencyMs: number): string => {
+  if (latencyMs < 80) return "text-success-600 dark:text-success-400";
+  if (latencyMs < 180) return "text-primary-600 dark:text-primary-400";
+  if (latencyMs < 300) return "text-warning-600 dark:text-warning-400";
+  return "text-warning-700 dark:text-warning-300";
 };
 
 export const getFailureStageLabel = (stage: unknown): string => {

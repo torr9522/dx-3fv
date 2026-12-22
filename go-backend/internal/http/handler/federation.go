@@ -107,7 +107,7 @@ func buildFederationMiddleChainConfig(chainName string, runtimeID int64, protoco
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("targets are required for middle role")
 	}
-	protocol = defaultString(protocol, "tls")
+	protocol = defaultString(protocol, "tcp")
 	nodeItems := make([]map[string]interface{}, 0, len(targets))
 	for i, target := range targets {
 		host := strings.TrimSpace(target.Host)
@@ -1118,7 +1118,7 @@ func (h *Handler) federationRuntimeReservePort(w http.ResponseWriter, r *http.Re
 	now := time.Now().UnixMilli()
 	if existing != nil {
 		existing.ReservationID = randomToken(24)
-		existing.Protocol = defaultString(req.Protocol, "tls")
+		existing.Protocol = defaultString(req.Protocol, "tcp")
 		existing.Port = allocatedPort
 		existing.BindingID = ""
 		existing.Role = ""
@@ -1153,7 +1153,7 @@ func (h *Handler) federationRuntimeReservePort(w http.ResponseWriter, r *http.Re
 		Role:          "",
 		ChainName:     "",
 		ServiceName:   "",
-		Protocol:      defaultString(req.Protocol, "tls"),
+		Protocol:      defaultString(req.Protocol, "tcp"),
 		Strategy:      "round",
 		Port:          allocatedPort,
 		Target:        "",
@@ -1813,12 +1813,19 @@ func resolvePeerClientIP(r *http.Request) net.IP {
 }
 
 func parseForwardedFor(raw string) net.IP {
-	for _, part := range strings.Split(raw, ",") {
-		if ip := parseIPLiteral(part); ip != nil {
+	parts := strings.Split(raw, ",")
+	var fallback net.IP
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip := parseIPLiteral(parts[i])
+		if ip == nil {
+			continue
+		}
+		fallback = ip
+		if !isTrustedProxyIP(ip) {
 			return ip
 		}
 	}
-	return nil
+	return fallback
 }
 
 func parseIPLiteral(raw string) net.IP {

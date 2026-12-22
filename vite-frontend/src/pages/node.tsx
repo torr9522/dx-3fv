@@ -1,3 +1,5 @@
+import type { NodeLivenessApiItem, NodeLivenessState, NodeRole } from "@/api/types";
+
 import { useState, useEffect, useMemo, useCallback } from "react";
 import toast from "react-hot-toast";
 import {
@@ -21,7 +23,12 @@ import { LayoutGrid, List } from "lucide-react";
 
 import { SearchBar } from "@/components/search-bar";
 import { formatTraffic } from "@/utils/traffic";
+import { isVisibleInPersonalMode } from "@/layouts/personal-mode";
 import { AnimatedPage } from "@/components/animated-page";
+import { NodeLogModal } from "@/components/node-log-modal";
+import { SpeedtestModal } from "@/components/speedtest/SpeedtestCenter";
+import { SpeedtestPortModal, type SpeedtestPortTarget } from "@/components/speedtest/SpeedtestPortModal";
+import type { NodePortUsageSummary } from "@/api";
 import {
   Table,
   TableHeader,
@@ -49,6 +56,12 @@ import { Accordion, AccordionItem } from "@/shadcn-bridge/heroui/accordion";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import {
+  Dropdown,
+  DropdownTrigger,
+  DropdownMenu,
+  DropdownItem,
+} from "@/shadcn-bridge/heroui/dropdown";
+import {
   createNode,
   getNodeList,
   updateNode,
@@ -59,18 +72,25 @@ import {
   upgradeNode,
   batchUpgradeNodes,
   getNodeReleases,
+  getNodeVersionStatus,
+  uploadNodeAgentPackage,
   rollbackNode,
+  type CachedAgentPackageApiItem,
+  type NodeVersionStatusApiData,
   getPeerRemoteUsageList,
   dismissNodeExpiryReminder,
   type ReleaseChannel,
 } from "@/api";
 import { PageEmptyState, PageLoadingState } from "@/components/page-state";
 import {
+  formatLocalAgentVersionMeta,
+} from "@/utils/version-update";
+import {
   getConnectionStatusMeta,
   getRemoteSyncErrorMessage,
+  getNodeRoleMeta,
   getRuntimeStateText,
 } from "@/pages/node/display";
-import type { NodeLivenessApiItem, NodeLivenessState } from "@/api/types";
 import {
   NodeUpgradeProgress,
   type NodeUpgradeProgressState,
@@ -97,6 +117,7 @@ interface Node {
   id: number;
   inx?: number;
   name: string;
+  role?: NodeRole;
   remark?: string;
   expiryTime?: number;
   renewalCycle?: NodeRenewalCycle;
@@ -113,6 +134,7 @@ interface Node {
   http?: number; // 0 关 1 开
   tls?: number; // 0 关 1 开
   socks?: number; // 0 关 1 开
+  forbidBusinessTls?: boolean;
   status: number;
   isRemote?: number;
   forwardMode?: "agent" | "nftables";
@@ -134,6 +156,10 @@ interface Node {
   copyLoading?: boolean;
   upgradeLoading?: boolean;
   rollbackLoading?: boolean;
+  speedtestPort?: number;
+  egressIp?: string;
+  speedtestBusy?: boolean;
+  portUsage?: NodePortUsageSummary;
 }
 
 interface NodeForm {
@@ -162,6 +188,8 @@ interface NodeForm {
   http: number; // 0 关 1 开
   tls: number; // 0 关 1 开
   socks: number; // 0 关 1 开
+  forbidBusinessTls: boolean;
+  role: NodeRole;
 }
 
 type NodeTab = "local" | "remote";
@@ -314,6 +342,11 @@ const SortableItem = ({
 
 export default function NodePage() {
   const [nodeList, setNodeList] = useState<Node[]>([]);
+  const [heartbeatNowMs, setHeartbeatNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setHeartbeatNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [nodeOrder, setNodeOrder] = useState<number[]>([]);
   const [loading, setLoading] = useState(true);
   const [localSearchKeyword, setLocalSearchKeyword] = useLocalStorageState(
@@ -329,9 +362,13 @@ export default function NodePage() {
     "local",
   );
   const [viewMode, setViewMode] = useLocalStorageState<"list" | "grid">(
-    "node-view-mode",
-    "grid",
+    "node-view-mode-r14",
+    "list",
   );
+  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "error">("all");
+  const [roleFilter, setRoleFilter] = useState<"all" | "entry" | "ix">("all");
+  const [speedtestModalNodeId, setSpeedtestModalNodeId] = useState<number | null>(null);
+  const [speedtestPortNode, setSpeedtestPortNode] = useState<SpeedtestPortTarget | null>(null);
 
   // Backward-compat: older versions stored extra tab values.
   useEffect(() => {
@@ -353,6 +390,7 @@ export default function NodePage() {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [rollbackModalOpen, setRollbackModalOpen] = useState(false);
+  const [logModalNode, setLogModalNode] = useState<{ id: number; name: string } | null>(null);
   const [nodeToRollback, setNodeToRollback] = useState<Node | null>(null);
   const [nodeToDelete, setNodeToDelete] = useState<Node | null>(null);
   const [protocolDisabled, setProtocolDisabled] = useState(false);
@@ -383,6 +421,8 @@ export default function NodePage() {
     http: 0,
     tls: 0,
     socks: 0,
+    forbidBusinessTls: false,
+    role: "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const isNftablesMode = form.forwardMode === "nftables";
@@ -406,6 +446,19 @@ export default function NodePage() {
     useState<ReleaseChannel>("stable");
 
   // 升级相关状态
+  const [versionStatus, setVersionStatus] =
+    useState<NodeVersionStatusApiData>({
+      latestFormalVersion: "",
+      checkStatus: "error",
+      checkError: "尚未检查",
+      cachedPackages: [],
+    });
+  const [upgradeErrors, setUpgradeErrors] = useState<Record<number, string>>(
+    {},
+  );
+  const [uploadingPackage, setUploadingPackage] = useState(false);
+  const [uploadSha256, setUploadSha256] = useState("");
+  const [uploadError, setUploadError] = useState("");
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
   const [upgradeTarget, setUpgradeTarget] = useState<"single" | "batch">(
     "single",
@@ -485,6 +538,10 @@ export default function NodePage() {
   });
 
   const loadRemoteUsage = useCallback(async () => {
+    if (!isVisibleInPersonalMode("/panel-sharing")) {
+      setRemoteUsageMap({});
+      return;
+    }
     try {
       const res = await getPeerRemoteUsageList();
 
@@ -520,7 +577,8 @@ export default function NodePage() {
           inx: node.inx ?? 0,
           connectionStatus: node.syncError
             ? "offline"
-            : node.liveness?.state || (node.status === 1 ? "online" : "offline"),
+            : node.liveness?.state ||
+              (node.status === 1 ? "online" : "offline"),
           syncError: node.syncError || undefined,
           systemInfo: null,
           copyLoading: false,
@@ -653,6 +711,9 @@ export default function NodePage() {
           return {
             ...node,
             connectionStatus: "online",
+            liveness: node.liveness
+              ? { ...node.liveness, lastHeartbeat: Date.now() }
+              : undefined,
             systemInfo: {
               cpuUsage: metric.cpuUsage ?? metric.cpu_usage ?? 0,
               memoryUsage: metric.memoryUsage ?? metric.memory_usage ?? 0,
@@ -886,6 +947,7 @@ export default function NodePage() {
       validateIpv4Literal(value) ? "" : "监听地址必须是 IPv4 地址";
     const tcpListenerError = listenerV4Error(form.tcpListenAddr.trim());
     const udpListenerError = listenerV4Error(form.udpListenAddr.trim());
+
     if (tcpListenerError && !(isEdit && form.tcpListenAddr === "[::]")) {
       newErrors.tcpListenAddr = tcpListenerError;
     }
@@ -951,6 +1013,7 @@ export default function NodePage() {
     setForm({
       id: node.id,
       name: node.name,
+      role: (node.role || "") as NodeRole,
       remark: node.remark || "",
       expiryTime: node.expiryTime || 0,
       renewalCycle: node.renewalCycle || "",
@@ -974,6 +1037,7 @@ export default function NodePage() {
       http: typeof node.http === "number" ? node.http : 1,
       tls: typeof node.tls === "number" ? node.tls : 1,
       socks: typeof node.socks === "number" ? node.socks : 1,
+      forbidBusinessTls: Boolean(node.forbidBusinessTls),
     });
     const offline = node.connectionStatus !== "online";
 
@@ -1094,22 +1158,69 @@ export default function NodePage() {
     }
   };
 
-  const loadReleasesByChannel = useCallback(async (channel: ReleaseChannel) => {
-    setReleasesLoading(true);
+  const loadVersionStatus = useCallback(async () => {
     try {
-      const res = await getNodeReleases(channel);
+      const res = await getNodeVersionStatus();
 
-      if (res.code === 0 && Array.isArray(res.data)) {
-        setReleases(res.data);
+      if (res.code === 0 && res.data) {
+        setVersionStatus({
+          latestFormalVersion: res.data.latestFormalVersion || "",
+          checkStatus: res.data.checkStatus === "ok" ? "ok" : "error",
+          checkError: res.data.checkError || "",
+          cachedPackages: Array.isArray(res.data.cachedPackages)
+            ? res.data.cachedPackages
+            : [],
+        });
       } else {
-        toast.error(res.msg || "获取版本列表失败");
+        setVersionStatus((prev) => ({
+          ...prev,
+          latestFormalVersion: "",
+          checkStatus: "error",
+          checkError: res.msg || "版本检查失败",
+        }));
       }
     } catch {
-      toast.error("获取版本列表失败");
-    } finally {
-      setReleasesLoading(false);
+      setVersionStatus((prev) => ({
+        ...prev,
+        latestFormalVersion: "",
+        checkStatus: "error",
+        checkError: "无法获取最新正式版本信息",
+      }));
     }
   }, []);
+
+  // DX3FV-0157: 节点页仅展示本地 Agent 版本，打开页面时不自动请求 GitHub 更新状态
+
+  const getNodeVersionStatusMeta = (
+    nodeVersion?: string,
+  ): {
+    label: string;
+    color: "success" | "warning" | "secondary" | "default";
+    hasUpdate: boolean;
+  } => formatLocalAgentVersionMeta(nodeVersion);
+
+  const loadReleasesByChannel = useCallback(
+    async (_channel: ReleaseChannel = "stable") => {
+      setReleasesLoading(true);
+      try {
+        const [relRes] = await Promise.all([
+          getNodeReleases("stable"),
+          loadVersionStatus(),
+        ]);
+
+        if (relRes.code === 0 && Array.isArray(relRes.data)) {
+          setReleases(relRes.data);
+        } else {
+          setReleases([]);
+        }
+      } catch {
+        setReleases([]);
+      } finally {
+        setReleasesLoading(false);
+      }
+    },
+    [loadVersionStatus],
+  );
 
   // 打开版本选择弹窗
   const openUpgradeModal = async (
@@ -1122,8 +1233,38 @@ export default function NodePage() {
     setUpgradeTargetNodeId(nodeId || null);
     setReleaseChannel(defaultChannel);
     setSelectedVersion("");
+    setUploadError("");
+    setUploadSha256("");
     setUpgradeModalOpen(true);
     await loadReleasesByChannel(defaultChannel);
+  };
+
+  const handleUploadAgentPackage = async (file: File | null) => {
+    if (!file) return;
+    setUploadError("");
+    setUploadingPackage(true);
+    try {
+      const res = await uploadNodeAgentPackage(file, uploadSha256);
+
+      if (res.code === 0 && res.data) {
+        toast.success(
+          `升级包校验通过并已缓存：${res.data.version} (${res.data.arch})`,
+        );
+        setSelectedVersion(res.data.version);
+        setUploadSha256("");
+        await loadVersionStatus();
+      } else {
+        const msg = res.msg || "升级包上传或校验失败";
+
+        setUploadError(msg);
+        toast.error(msg);
+      }
+    } catch {
+      setUploadError("上传请求失败，请检查网络连接");
+      toast.error("上传请求失败，请检查网络连接");
+    } finally {
+      setUploadingPackage(false);
+    }
   };
 
   // 确认升级（从版本弹窗）
@@ -1156,9 +1297,19 @@ export default function NodePage() {
         );
 
         if (res.code === 0) {
+          setUpgradeErrors((prev) => {
+            const next = { ...prev };
+
+            delete next[upgradeTargetNodeId];
+
+            return next;
+          });
           toast.success(`节点升级命令已发送，节点将自动重启`);
         } else {
-          toast.error(res.msg || "升级失败");
+          const msg = res.msg || "升级失败";
+
+          setUpgradeErrors((prev) => ({ ...prev, [upgradeTargetNodeId]: msg }));
+          toast.error(msg);
         }
       } catch {
         toast.error("网络错误，请重试");
@@ -1323,6 +1474,8 @@ export default function NodePage() {
                     http: form.http,
                     tls: form.tls,
                     socks: form.socks,
+                    forbidBusinessTls: form.forbidBusinessTls,
+                    role: form.role,
                   }
                 : n,
             ),
@@ -1368,6 +1521,8 @@ export default function NodePage() {
       http: 0,
       tls: 0,
       socks: 0,
+      forbidBusinessTls: false,
+      role: "",
     });
     setErrors({});
   };
@@ -1778,7 +1933,7 @@ export default function NodePage() {
                     setViewMode(viewMode === "list" ? "grid" : "list")
                   }
                 >
-                  {viewMode === "list" ? (
+{viewMode === "list" ? (
                     <LayoutGrid className="w-4 h-4" />
                   ) : (
                     <List className="w-4 h-4" />
@@ -1863,6 +2018,69 @@ export default function NodePage() {
         />
       )}
 
+      {/* Round 14: 统一主机监控概览与角色/状态筛选（入口物理网卡口径，避免 GZ+IX 重复相加） */}
+      {activeTab === "local" && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-divider bg-content1 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-medium text-foreground whitespace-nowrap">
+              在线：{nodeList.filter((n) => n.isRemote !== 1 && n.connectionStatus === "online").length}/
+              {nodeList.filter((n) => n.isRemote !== 1).length}
+            </span>
+            {(() => {
+              const entryOnline = nodeList.filter((n) => n.isRemote !== 1 && n.role === "entry" && n.connectionStatus === "online");
+              const up = entryOnline.reduce((acc, n) => acc + Number(n.systemInfo?.uploadSpeed ?? 0), 0);
+              const dn = entryOnline.reduce((acc, n) => acc + Number(n.systemInfo?.downloadSpeed ?? 0), 0);
+              const fmt = (bps: number) => {
+                if (!bps || bps <= 0) return "0 B/s";
+                const u = ["B/s", "KB/s", "MB/s", "GB/s"];
+                let x = bps; let i = 0;
+                while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+                return `${x.toFixed(1)} ${u[i]}`;
+              };
+              return (
+                <span className="font-mono text-default-600 whitespace-nowrap" title="仅汇总广州前置入口主机物理网卡实时速率，不把广州与 IX 网卡相加">
+                  前置入口实时网卡：↑ {fmt(up)} · ↓ {fmt(dn)}
+                </span>
+              );
+            })()}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              ["all", "全部角色"],
+              ["entry", "前置"],
+              ["ix", "IX 中转"],
+            ] as const).map(([rk, rlbl]) => (
+              <Button
+                key={rk}
+                color={roleFilter === rk ? "secondary" : "default"}
+                size="sm"
+                variant={roleFilter === rk ? "solid" : "flat"}
+                onPress={() => setRoleFilter(rk as any)}
+              >
+                {rlbl}
+              </Button>
+            ))}
+            <span className="mx-1 h-4 w-px bg-divider hidden sm:inline-block" />
+            {([
+              ["all", "全部状态"],
+              ["online", "在线"],
+              ["offline", "离线"],
+              ["error", "运行异常"],
+            ] as const).map(([k, lbl]) => (
+              <Button
+                key={k}
+                color={statusFilter === k ? "primary" : "default"}
+                size="sm"
+                variant={statusFilter === k ? "solid" : "flat"}
+                onPress={() => setStatusFilter(k)}
+              >
+                {lbl}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 节点列表 */}
       {loading ? (
         <PageLoadingState message="正在加载..." />
@@ -1898,7 +2116,7 @@ export default function NodePage() {
             }}
           >
             <TableHeader>
-              <TableColumn className="w-12 px-4 whitespace-nowrap overflow-hidden">
+              <TableColumn className="w-10 px-3">
                 <Checkbox
                   isSelected={
                     selectMode &&
@@ -1916,34 +2134,70 @@ export default function NodePage() {
                   }}
                 />
               </TableColumn>
-              <TableColumn>节点名称</TableColumn>
-              <TableColumn>地址</TableColumn>
-              <TableColumn>版本</TableColumn>
+              <TableColumn>主机 / 角色 / 状态</TableColumn>
+              <TableColumn>业务 IP / 出口 IP / 端口资源</TableColumn>
+              <TableColumn>实时监控（单机物理网卡）</TableColumn>
+              <TableColumn>版本 / 测速端口</TableColumn>
               <TableColumn>操作</TableColumn>
             </TableHeader>
-            <TableBody items={displayNodes}>
+            <TableBody
+              emptyContent="当前筛选条件下暂无主机"
+              items={displayNodes.filter((n) => {
+                if (roleFilter !== "all" && n.role !== roleFilter) return false;
+                if (statusFilter === "online") return n.connectionStatus === "online";
+                if (statusFilter === "offline") return n.connectionStatus !== "online";
+                if (statusFilter === "error") return Boolean(n.syncError) || n.liveness?.runtimeState === "degraded";
+                return true;
+              })}
+            >
               {(node) => {
                 const isRemoteNode = node.isRemote === 1;
                 const hasRemark = Boolean(node.remark?.trim());
+                const sys = node.systemInfo;
+                const roleTag =
+                  node.role === "entry"
+                    ? { label: "前置", color: "primary" as const }
+                    : node.role === "ix"
+                      ? { label: "IX", color: "secondary" as const }
+                      : { label: "未设角色", color: "default" as const };
+                const fmtRate = (bps?: number) => {
+                  const v = Number(bps ?? 0);
+                  if (!Number.isFinite(v) || v <= 0) return "0 B/s";
+                  const u = ["B/s", "KB/s", "MB/s", "GB/s"];
+                  let x = v;
+                  let i = 0;
+                  while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+                  return `${x.toFixed(1)} ${u[i]}`;
+                };
+                const fmtBytes = (b?: number) => {
+                  const v = Number(b ?? 0);
+                  if (!Number.isFinite(v) || v <= 0) return "0 B";
+                  const u = ["B", "KB", "MB", "GB", "TB"];
+                  let x = v;
+                  let i = 0;
+                  while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+                  return `${x.toFixed(1)} ${u[i]}`;
+                };
+                const pu = node.portUsage;
+                const showEgress =
+                  !isRemoteNode &&
+                  Boolean(node.egressIp) &&
+                  node.egressIp !== node.serverIp;
 
                 return (
-                  <TableRow key={node.id}>
-                    <TableCell className="px-4">
+                  <TableRow key={node.id} className="border-b border-divider/60">
+                    <TableCell className="px-3">
                       <Checkbox
                         isSelected={selectedIds.has(node.id)}
                         onValueChange={(checked) => {
                           if (checked) {
                             setSelectMode(true);
-                            setSelectedIds(
-                              (prev) => new Set([...prev, node.id]),
-                            );
+                            setSelectedIds((prev) => new Set([...prev, node.id]));
                           } else {
                             setSelectedIds((prev) => {
                               const next = new Set(prev);
-
                               next.delete(node.id);
                               if (next.size === 0) setSelectMode(false);
-
                               return next;
                             });
                           }
@@ -1951,49 +2205,163 @@ export default function NodePage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <div
-                          className={`shrink-0 w-2 h-2 rounded-full ${
-                            node.connectionStatus === "online"
-                              ? "bg-success"
-                              : node.syncError
-                                ? "bg-danger"
-                                : "bg-default-400"
-                          } ${node.systemInfo && node.connectionStatus === "online" ? "animate-pulse" : ""}`}
-                        />
-                        <span className="font-medium text-foreground text-sm">
-                          {node.name}
-                        </span>
-                        {hasRemark && (
-                          <Chip
-                            className="h-4 px-1 text-[10px]"
-                            size="sm"
-                            variant="flat"
-                          >
-                            {node.remark}
+                      <div className="flex flex-col gap-1 min-w-[165px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`shrink-0 w-2 h-2 rounded-full ${
+                              node.connectionStatus === "online"
+                                ? "bg-success"
+                                : node.syncError
+                                  ? "bg-danger"
+                                  : "bg-default-400"
+                            } ${sys && node.connectionStatus === "online" ? "animate-pulse" : ""}`}
+                          />
+                          <span className="font-medium text-foreground text-sm">
+                            {node.name}
+                          </span>
+                          <Chip className="h-5 px-1.5 text-[11px]" color={roleTag.color} size="sm" variant="flat">
+                            {roleTag.label}
                           </Chip>
+                          {node.speedtestBusy && (
+                            <Chip className="h-5 px-1.5 text-[10px]" color="warning" size="sm" variant="flat">
+                              测速中
+                            </Chip>
+                          )}
+                          {!isRemoteNode &&
+                            node.connectionStatus === "online" &&
+                            (() => {
+                              const lastHb = Number(node.liveness?.lastHeartbeat || 0);
+                              const ageSec = lastHb > 0 ? Math.max(0, Math.floor((heartbeatNowMs - lastHb) / 1000)) : 0;
+                              if (ageSec <= 15) return null;
+                              return (
+                                <Chip
+                                  className="h-5 px-1.5 text-[10px]"
+                                  color="warning"
+                                  data-testid={`host-heartbeat-lag-${node.id}`}
+                                  size="sm"
+                                  variant="flat"
+                                >
+                                  心跳滞后 {ageSec}s
+                                </Chip>
+                              );
+                            })()}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-default-500 whitespace-nowrap">
+                          <span className="shrink-0">{node.connectionStatus === "online" ? "在线" : "离线"}</span>
+                          {node.liveness?.runtimeState === "degraded" && (
+                            <span className="text-danger shrink-0">· 运行异常</span>
+                          )}
+                          {hasRemark && <span className="truncate max-w-[140px]">· {node.remark}</span>}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[165px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-foreground font-medium">
+                            {isRemoteNode
+                              ? (() => { try { return new URL(node.remoteUrl || "").hostname; } catch { return node.serverIp; } })()
+                              : node.serverIp}
+                          </span>
+                          {!isRemoteNode && node.role === "ix" && (
+                            <Chip className="h-4 px-1.5 text-[10px] whitespace-nowrap shrink-0" color="secondary" size="sm" variant="flat">
+                              NAT业务IP
+                            </Chip>
+                          )}
+                        </div>
+                        {showEgress && (
+                          <span className="text-[11px] text-default-400">出口：{node.egressIp}</span>
+                        )}
+                        {!isRemoteNode && (
+                          <span className="text-[11px] text-default-500">
+                            端口：{pu && pu.total > 0 ? `${pu.used}/${pu.total} (${pu.rangeStart}-${pu.rangeEnd})` : node.port || "-"}
+                          </span>
                         )}
                       </div>
                     </TableCell>
                     <TableCell>
-                      <span className="text-sm font-mono text-default-600">
-                        {isRemoteNode
-                          ? new URL(node.remoteUrl || "").hostname
-                          : node.serverIp}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <span className="text-sm text-default-500">
-                        {node.version || "-"}
-                      </span>
-                      {!isRemoteNode && (
-                        <NodeUpgradeProgress
-                          progress={upgradeProgress[node.id]}
-                        />
+                      {!isRemoteNode && node.connectionStatus === "online" && sys ? (
+                        <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[210px]">
+                          <div className="flex items-center gap-2 text-default-700 dark:text-default-300">
+                            <span>CPU {Number(sys.cpuUsage ?? 0).toFixed(1)}%</span>
+                            <span>内存 {Number(sys.memoryUsage ?? 0).toFixed(1)}%</span>
+                            {typeof (sys as any).diskUsage === "number" && (
+                              <span>盘 {Number((sys as any).diskUsage).toFixed(0)}%</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <span className="text-primary">↑ {fmtRate(sys.uploadSpeed)}</span>
+                            <span className="text-success">↓ {fmtRate(sys.downloadSpeed)}</span>
+                            <span className="text-default-400">
+                              累计 {fmtBytes((sys.uploadTraffic || 0) + (sys.downloadTraffic || 0))}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-default-400">
+                            运行：{formatUptime(sys.uptime || 0)}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-default-400">
+                          {isRemoteNode ? "远程节点" : node.connectionStatus === "online" ? "等待实时心跳..." : "离线"}
+                        </span>
                       )}
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-max">
+                      {!isRemoteNode ? (
+                        <div className="flex flex-col gap-1 min-w-[130px]">
+                          {(() => {
+                            const meta = getNodeVersionStatusMeta(node.version);
+                            return (
+                              <Chip className="shrink-0 whitespace-nowrap h-5 text-[11px]" color={meta.color} size="sm" variant="flat">
+                                {meta.label}
+                              </Chip>
+                            );
+                          })()}
+                          <button
+                            className="text-left text-[11px] font-mono text-primary hover:underline"
+                            type="button"
+                            onClick={() =>
+                              setSpeedtestPortNode({
+                                id: node.id,
+                                name: node.name,
+                                role: node.role,
+                                port: node.port,
+                                speedtestPort: node.speedtestPort,
+                              })
+                            }
+                          >
+                            测速端口：{node.speedtestPort && node.speedtestPort > 0 ? node.speedtestPort : "未配置(点此设置)"}
+                          </button>
+                        </div>
+                      ) : (
+                        <Chip color="secondary" size="sm" variant="flat">远程节点</Chip>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1 min-w-[240px]">
+                        {!isRemoteNode && (
+                          <Button
+                            className="h-6 px-2 min-w-0 text-xs"
+                            color="primary"
+                            isDisabled={node.connectionStatus !== "online"}
+                            size="sm"
+                            variant="flat"
+                            onPress={() => setSpeedtestModalNodeId(node.id)}
+                          >
+                            测速
+                          </Button>
+                        )}
+                        {!isRemoteNode && (
+                          <Button
+                            className="h-6 px-2 min-w-0 text-xs"
+                            color="default"
+                            size="sm"
+                            variant="flat"
+                            onPress={() => setLogModalNode({ id: node.id, name: node.name })}
+                          >
+                            日志
+                          </Button>
+                        )}
                         {!isRemoteNode && (
                           <Button
                             className="h-6 px-2 min-w-0 text-xs bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-400"
@@ -2007,30 +2375,6 @@ export default function NodePage() {
                         )}
                         {!isRemoteNode && (
                           <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-amber-50 text-amber-600 hover:bg-amber-100 dark:bg-amber-950/30 dark:text-amber-400"
-                            isDisabled={node.connectionStatus !== "online"}
-                            isLoading={node.upgradeLoading}
-                            size="sm"
-                            variant="flat"
-                            onPress={() => openUpgradeModal("single", node.id)}
-                          >
-                            升级
-                          </Button>
-                        )}
-                        {!isRemoteNode && (
-                          <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/30 dark:text-blue-400"
-                            isDisabled={node.connectionStatus !== "online"}
-                            isLoading={node.rollbackLoading}
-                            size="sm"
-                            variant="flat"
-                            onPress={() => handleRollbackNode(node)}
-                          >
-                            回退
-                          </Button>
-                        )}
-                        {!isRemoteNode && (
-                          <Button
                             className="h-6 px-2 min-w-0 text-xs bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-400"
                             size="sm"
                             variant="flat"
@@ -2038,6 +2382,52 @@ export default function NodePage() {
                           >
                             编辑
                           </Button>
+                        )}
+                        {!isRemoteNode && (
+                          <Dropdown placement="bottom-end">
+                            <DropdownTrigger>
+                              <Button
+                                className="h-6 px-2 min-w-0 text-xs"
+                                color="default"
+                                isLoading={node.upgradeLoading || node.rollbackLoading}
+                                size="sm"
+                                variant="flat"
+                              >
+                                更多
+                              </Button>
+                            </DropdownTrigger>
+                            <DropdownMenu aria-label="主机更多维护操作">
+                              <DropdownItem
+                                onPress={() =>
+                                  setSpeedtestPortNode({
+                                    id: node.id,
+                                    name: node.name,
+                                    role: node.role,
+                                    port: node.port,
+                                    speedtestPort: node.speedtestPort,
+                                  })
+                                }
+                              >
+                                配置测速专用端口
+                              </DropdownItem>
+                              <DropdownItem
+                                onPress={() => {
+                                  if (node.connectionStatus !== "online") { toast.error("节点离线，无法升级"); return; }
+                                  openUpgradeModal("single", node.id);
+                                }}
+                              >
+                                Agent 升级（缓存/手动上传）
+                              </DropdownItem>
+                              <DropdownItem
+                                onPress={() => {
+                                  if (node.connectionStatus !== "online") { toast.error("节点离线，无法回退"); return; }
+                                  handleRollbackNode(node);
+                                }}
+                              >
+                                Agent 版本回退
+                              </DropdownItem>
+                            </DropdownMenu>
+                          </Dropdown>
                         )}
                         <Button
                           className="h-6 px-2 min-w-0 text-xs bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 dark:text-rose-400"
@@ -2290,37 +2680,94 @@ export default function NodePage() {
                             </div>
                             {!isRemoteNode && (
                               <>
-                                <div className="flex justify-between text-sm">
-                                  <span className="text-default-600">版本</span>
-                                  <span className="text-xs">
-                                    {node.version || "未知"}
+                                <div className="flex items-center justify-between gap-2 text-sm">
+                                  <span className="text-default-600 shrink-0">
+                                    版本
                                   </span>
+                                  <div className="flex flex-wrap items-center justify-end gap-1">
+                                    {(() => {
+                                      const meta = getNodeVersionStatusMeta(
+                                        node.version,
+                                      );
+
+                                      return (
+                                        <Chip
+                                          className="shrink-0 whitespace-nowrap"
+                                          color={meta.color}
+                                          size="sm"
+                                          variant="flat"
+                                        >
+                                          {meta.label}
+                                        </Chip>
+                                      );
+                                    })()}
+                                    {!isRemoteNode && (() => {
+                                      const roleMeta = getNodeRoleMeta(node.role);
+                                      return (
+                                        <Chip
+                                          className="shrink-0 whitespace-nowrap"
+                                          color={roleMeta.color}
+                                          size="sm"
+                                          variant="flat"
+                                        >
+                                          {roleMeta.label}
+                                        </Chip>
+                                      );
+                                    })()}
+                                    {node.forbidBusinessTls && (
+                                      <Chip
+                                        className="shrink-0 whitespace-nowrap"
+                                        color="warning"
+                                        size="sm"
+                                        variant="flat"
+                                      >
+                                        禁业务TLS
+                                      </Chip>
+                                    )}
+                                  </div>
                                 </div>
+                                {upgradeErrors[node.id] && (
+                                  <div className="text-xs text-danger break-all">
+                                    升级失败：{upgradeErrors[node.id]}
+                                  </div>
+                                )}
                                 <div className="flex justify-between gap-3 text-sm">
-                                  <span className="text-default-600">最近心跳</span>
+                                  <span className="text-default-600">
+                                    最近心跳
+                                  </span>
                                   <span className="text-right text-xs">
                                     {node.liveness?.lastHeartbeat
-                                      ? new Date(node.liveness.lastHeartbeat).toLocaleString()
+                                      ? new Date(
+                                          node.liveness.lastHeartbeat,
+                                        ).toLocaleString()
                                       : "-"}
                                   </span>
                                 </div>
                                 <div className="flex justify-between gap-3 text-sm">
-                                  <span className="text-default-600">最近在线</span>
+                                  <span className="text-default-600">
+                                    最近在线
+                                  </span>
                                   <span className="text-right text-xs">
                                     {node.liveness?.lastOnline
-                                      ? new Date(node.liveness.lastOnline).toLocaleString()
+                                      ? new Date(
+                                          node.liveness.lastOnline,
+                                        ).toLocaleString()
                                       : "-"}
                                   </span>
                                 </div>
                                 <div className="flex justify-between gap-3 text-sm">
-                                  <span className="text-default-600">Runtime</span>
+                                  <span className="text-default-600">
+                                    Runtime
+                                  </span>
                                   <span className="text-right text-xs">
-                                    {getRuntimeStateText(node.liveness?.runtimeState)}
+                                    {getRuntimeStateText(
+                                      node.liveness?.runtimeState,
+                                    )}
                                   </span>
                                 </div>
-                                {node.liveness?.lastError ? (
+                                {node.liveness?.activeError ? (
                                   <div className="rounded-md bg-danger-50 px-2 py-1.5 text-xs text-danger break-words">
-                                    最后异常：{node.liveness.lastError}
+                                    当前异常：{node.liveness.activeError}
                                   </div>
                                 ) : null}
                                 <NodeUpgradeProgress
@@ -2490,7 +2937,7 @@ export default function NodePage() {
                             {/* 操作按钮 */}
                             <div className="space-y-1.5">
                               {!isRemoteNode && (
-                                <div className="grid grid-cols-3 gap-1.5">
+                                <div className="grid grid-cols-2 gap-1.5">
                                   <Button
                                     className="min-h-8"
                                     color="success"
@@ -2501,39 +2948,62 @@ export default function NodePage() {
                                   >
                                     安装
                                   </Button>
-                                  <Button
-                                    className="min-h-8"
-                                    color="warning"
-                                    isDisabled={
-                                      node.connectionStatus !== "online"
-                                    }
-                                    isLoading={node.upgradeLoading}
-                                    size="sm"
-                                    variant="flat"
-                                    onPress={() =>
-                                      openUpgradeModal("single", node.id)
-                                    }
-                                  >
-                                    升级
-                                  </Button>
-                                  <Button
-                                    className="min-h-8"
-                                    color="secondary"
-                                    isDisabled={
-                                      node.connectionStatus !== "online"
-                                    }
-                                    isLoading={node.rollbackLoading}
-                                    size="sm"
-                                    variant="flat"
-                                    onPress={() => handleRollbackNode(node)}
-                                  >
-                                    回退
-                                  </Button>
+                                  <Dropdown placement="bottom-end">
+                                    <DropdownTrigger>
+                                      <Button
+                                        className="min-h-8"
+                                        color="default"
+                                        isDisabled={
+                                          node.connectionStatus !== "online"
+                                        }
+                                        isLoading={
+                                          node.upgradeLoading ||
+                                          node.rollbackLoading
+                                        }
+                                        size="sm"
+                                        variant="flat"
+                                      >
+                                        高级维护
+                                      </Button>
+                                    </DropdownTrigger>
+                                    <DropdownMenu aria-label="节点高级维护操作">
+                                      <DropdownItem
+                                        onPress={() =>
+                                          openUpgradeModal("single", node.id)
+                                        }
+                                      >
+                                        Agent 升级（缓存/手动上传）
+                                      </DropdownItem>
+                                      <DropdownItem
+                                        onPress={() =>
+                                          handleRollbackNode(node)
+                                        }
+                                      >
+                                        Agent 版本回退
+                                      </DropdownItem>
+                                    </DropdownMenu>
+                                  </Dropdown>
                                 </div>
                               )}
                               <div
-                                className={`grid gap-1.5 ${isRemoteNode ? "grid-cols-1" : "grid-cols-2"}`}
+                                className={`grid gap-1.5 ${isRemoteNode ? "grid-cols-1" : "grid-cols-3"}`}
                               >
+                                {!isRemoteNode && (
+                                  <Button
+                                    className="min-h-8"
+                                    color="default"
+                                    size="sm"
+                                    variant="flat"
+                                    onPress={() =>
+                                      setLogModalNode({
+                                        id: node.id,
+                                        name: node.name,
+                                      })
+                                    }
+                                  >
+                                    日志
+                                  </Button>
+                                )}
                                 {!isRemoteNode && (
                                   <Button
                                     className="min-h-8"
@@ -2595,6 +3065,31 @@ export default function NodePage() {
                 }
               />
 
+              <Select
+                description="用于区分节点在转发路径中的职责（按节点 ID 绑定，不依赖名称或 IP 猜测）"
+                label="节点角色"
+                placeholder="请选择节点角色"
+                selectedKeys={[form.role || "unset"]}
+                variant="bordered"
+                onSelectionChange={(keys) => {
+                  const selected = String(Array.from(keys)[0] || "unset");
+                  setForm((prev) => ({
+                    ...prev,
+                    role: (selected === "unset" ? "" : selected) as NodeRole,
+                  }));
+                }}
+              >
+                <SelectItem key="entry" textValue="前置入口">
+                  前置入口（面向客户端的广州/入口节点）
+                </SelectItem>
+                <SelectItem key="ix" textValue="IX中转">
+                  IX中转（承接入口转发并连接海外落地）
+                </SelectItem>
+                <SelectItem key="unset" textValue="未设置">
+                  未设置
+                </SelectItem>
+              </Select>
+
               <Textarea
                 description="可记录供应商、用途、续费说明等补充信息"
                 label="备注"
@@ -2625,13 +3120,13 @@ export default function NodePage() {
                     }));
                   }}
                 >
-                  <SelectItem key="month" textValue="month">
+                  <SelectItem key="month" textValue="月付">
                     月付
                   </SelectItem>
-                  <SelectItem key="quarter" textValue="quarter">
+                  <SelectItem key="quarter" textValue="季付">
                     季付
                   </SelectItem>
-                  <SelectItem key="year" textValue="year">
+                  <SelectItem key="year" textValue="年付">
                     年付
                   </SelectItem>
                 </Select>
@@ -2692,7 +3187,6 @@ export default function NodePage() {
                     setForm((prev) => ({ ...prev, serverIpV4: e.target.value }))
                   }
                 />
-
               </div>
 
               {isEdit && form.serverIpV6 ? (
@@ -3165,6 +3659,30 @@ export default function NodePage() {
                       </div>
                     </div>
 
+                    {/* 业务隧道 TLS 限制 */}
+                    <div className="rounded-md border border-divider bg-content1/30 dark:bg-content1/20 p-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-medium text-default-700">
+                            禁止业务 TLS 隧道
+                          </div>
+                          <div className="text-xs text-default-500 mt-0.5">
+                            开启后，该节点作为入口/中转/出口时禁止使用 TLS / WSS / MTLS / MWSS 业务转发协议（不影响面板 HTTPS 及 Agent 管理通信）。
+                          </div>
+                        </div>
+                        <Switch
+                          isSelected={form.forbidBusinessTls}
+                          size="sm"
+                          onValueChange={(v) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              forbidBusinessTls: v,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+
                     <Alert
                       color="danger"
                       description="请不要在出口节点执行屏蔽协议，否则可能影响转发；屏蔽协议仅需在入口节点执行。"
@@ -3420,62 +3938,133 @@ export default function NodePage() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <Select
-                      label="版本通道"
-                      selectedKeys={[releaseChannel]}
-                      onSelectionChange={(keys) => {
-                        const selected =
-                          (Array.from(keys)[0] as ReleaseChannel) || "stable";
+                    {versionStatus.checkStatus !== "ok" && (
+                      <Alert
+                        color="warning"
+                        description={`无法获取最新正式版本（${versionStatus.checkError || "未知错误"}），仍可使用 Panel 已缓存或手动上传的官方升级包。`}
+                        variant="flat"
+                      />
+                    )}
+                    {(() => {
+                      const validCached = (
+                        versionStatus.cachedPackages || []
+                      ).filter(
+                        (pkg: CachedAgentPackageApiItem) => pkg.integrityOk,
+                      );
+                      const cachedVerSet = new Set(
+                        validCached.map((p) => p.version),
+                      );
+                      const options: Array<{
+                        version: string;
+                        badge: string;
+                        sub: string;
+                      }> = [];
 
-                        setReleaseChannel(selected);
-                        setSelectedVersion("");
-                        void loadReleasesByChannel(selected);
-                      }}
-                    >
-                      <SelectItem key="stable" textValue="stable">
-                        正式版（纯数字版本，如 2.1.4）
-                      </SelectItem>
-                      <SelectItem key="dev" textValue="dev">
-                        测试版（含 alpha / beta / rc）
-                      </SelectItem>
-                    </Select>
-                    <Select
-                      label="选择版本"
-                      placeholder="留空则使用当前通道最新版本"
-                      selectedKeys={selectedVersion ? [selectedVersion] : []}
-                      onSelectionChange={(keys) => {
-                        const selected = Array.from(keys)[0] as string;
+                      validCached.forEach((pkg) => {
+                        if (!options.some((o) => o.version === pkg.version)) {
+                          options.push({
+                            version: pkg.version,
+                            badge:
+                              pkg.source === "upload"
+                                ? `已缓存 · 手动上传 (${pkg.arch})`
+                                : `Panel 已缓存 (${pkg.arch})`,
+                            sub: pkg.sha256.slice(0, 12),
+                          });
+                        }
+                      });
+                      releases.forEach((r) => {
+                        if (!cachedVerSet.has(r.version)) {
+                          options.push({
+                            version: r.version,
+                            badge: "官方正式版",
+                            sub: r.publishedAt
+                              ? new Date(r.publishedAt).toLocaleDateString()
+                              : "",
+                          });
+                        }
+                      });
 
-                        setSelectedVersion(selected || "");
-                      }}
-                    >
-                      {releases.map((r) => (
-                        <SelectItem key={r.version} textValue={r.version}>
-                          <div className="flex justify-between items-center">
-                            <span>{r.version}</span>
-                            <span className="text-xs text-default-400">
-                              {r.publishedAt
-                                ? new Date(r.publishedAt).toLocaleDateString()
-                                : ""}
-                              {r.channel === "dev" && (
-                                <Chip
-                                  className="ml-1 shrink-0 whitespace-nowrap"
-                                  color="warning"
-                                  size="sm"
-                                  variant="flat"
-                                >
-                                  测试
-                                </Chip>
-                              )}
-                            </span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </Select>
-                    <p className="text-sm text-default-500">
+                      return (
+                        <Select
+                          label="选择升级目标版本"
+                          placeholder={
+                            versionStatus.latestFormalVersion
+                              ? `留空则升级至最新正式版 (${versionStatus.latestFormalVersion})`
+                              : "请选择已缓存或上传的升级包"
+                          }
+                          selectedKeys={
+                            selectedVersion ? [selectedVersion] : []
+                          }
+                          variant="bordered"
+                          onSelectionChange={(keys) => {
+                            const selected = Array.from(keys)[0] as string;
+
+                            setSelectedVersion(selected || "");
+                          }}
+                        >
+                          {options.map((opt) => (
+                            <SelectItem
+                              key={opt.version}
+                              textValue={opt.version}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-sm">
+                                  {opt.version}
+                                </span>
+                                <span className="text-xs text-default-400">
+                                  {opt.badge}
+                                  {opt.sub ? ` · ${opt.sub}` : ""}
+                                </span>
+                              </div>
+                            </SelectItem>
+                          ))}
+                        </Select>
+                      );
+                    })()}
+
+                    <div className="rounded-lg border border-divider bg-content2/40 p-3 space-y-2.5">
+                      <div className="text-sm font-medium text-default-700">
+                        手动上传 DX-3FV 官方升级包（.tar.gz）
+                      </div>
+                      <p className="text-xs text-default-500">
+                        Panel 将统一校验包格式、MANIFEST、SHA256SUMS 及 Linux
+                        ELF 架构并缓存，Agent 直接从 Panel
+                        拉取，无需节点直连 GitHub。
+                      </p>
+                      <Input
+                        label="可选：外层 .tar.gz SHA256 校验值"
+                        placeholder="留空则使用包内 SHA256SUMS 校验"
+                        size="sm"
+                        value={uploadSha256}
+                        variant="bordered"
+                        onChange={(e) => setUploadSha256(e.target.value)}
+                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          accept=".tar.gz,application/gzip"
+                          className="block w-full text-xs text-default-600 file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
+                          disabled={uploadingPackage}
+                          type="file"
+                          onChange={(e) => {
+                            const picked = e.target.files?.[0] || null;
+
+                            void handleUploadAgentPackage(picked);
+                            e.target.value = "";
+                          }}
+                        />
+                        {uploadingPackage && <Spinner size="sm" />}
+                      </div>
+                      {uploadError && (
+                        <div className="text-xs text-danger">{uploadError}</div>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-default-500">
                       {selectedVersion
-                        ? `将升级到版本 ${selectedVersion}`
-                        : `未选择版本，将自动使用最新${releaseChannel === "stable" ? "正式" : "测试"}版`}
+                        ? `将通过 Panel 缓存通道升级至：${selectedVersion}（升级前自动保留旧版本备份，失败自动回退）。`
+                        : versionStatus.latestFormalVersion
+                          ? `未指定版本，Panel 将下载并缓存最新正式版 ${versionStatus.latestFormalVersion} 后下发至节点。`
+                          : "请先选择一个已缓存版本，或上传官方 .tar.gz 升级包。"}
                     </p>
                   </div>
                 )}
@@ -3603,6 +4192,24 @@ export default function NodePage() {
           )}
         </ModalContent>
       </Modal>
+      <SpeedtestModal
+        initialSourceNodeId={speedtestModalNodeId ?? undefined}
+        isOpen={speedtestModalNodeId !== null}
+        title="主机快捷测速（原生双向 TCP）"
+        onClose={() => setSpeedtestModalNodeId(null)}
+      />
+      <SpeedtestPortModal
+        isOpen={speedtestPortNode !== null}
+        node={speedtestPortNode}
+        onClose={() => setSpeedtestPortNode(null)}
+        onUpdated={() => loadNodes()}
+      />
+      <NodeLogModal
+        isOpen={!!logModalNode}
+        nodeId={logModalNode?.id ?? null}
+        nodeName={logModalNode?.name ?? ""}
+        onClose={() => setLogModalNode(null)}
+      />
     </AnimatedPage>
   );
 }
