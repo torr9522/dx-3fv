@@ -16,7 +16,7 @@
 - **Panel 服务器**：Debian 12（Bookworm），`x86_64 / amd64`，≥ 512 MiB 内存，≥ 512 MiB 可用磁盘，已解析到本机的独立域名（Caddy 自动签发 HTTPS；与同机其他 Caddy 网站安全共存，安装/卸载/升级优先平滑 reload）。
 - **Agent 节点**：Linux `x86_64 / amd64`（推荐 Debian 12），具备有效系统 CA 证书包；支持在线安装，也支持在无法访问 GitHub 的服务器上使用本地离线安装包 `--package` 零外网安装。
 
-## 快速安装（v2.0.0 正式版）
+## 快速安装（v2.0.1 正式版）
 
 ### 1. 一键安装 Panel（Debian 12 amd64）
 
@@ -45,10 +45,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts
 
 **离线安装（适用于国内前置 / IX 等无法访问 GitHub 的节点）：**
 
-将已下载并校验的 `dx-3fv-v2.0.0.tar.gz`、`dx-3fv-v2.0.0.tar.gz.sha256` 与 `install.sh` 上传至目标节点后执行：
+将已下载并校验的 `dx-3fv-v2.0.1.tar.gz`、`dx-3fv-v2.0.1.tar.gz.sha256` 与 `install.sh` 上传至目标节点后执行：
 
 ```bash
-bash ./install.sh --package ./dx-3fv-v2.0.0.tar.gz -a <PANEL_DOMAIN> -s <NODE_SECRET>
+bash ./install.sh --package ./dx-3fv-v2.0.1.tar.gz -a <PANEL_DOMAIN> -s <NODE_SECRET>
 ```
 
 离线安装全程不访问 GitHub、不调用 `apt-get`，强制执行本地 SHA256 校验，校验失败自动中止。
@@ -82,5 +82,6 @@ bash ./install.sh --package ./dx-3fv-v2.0.0.tar.gz -a <PANEL_DOMAIN> -s <NODE_SE
 
 - 完整工程架构与维护交接手册：[docs/dx-3fv/KNOWLEDGE-BASE.md](docs/dx-3fv/KNOWLEDGE-BASE.md)
 - 一键安装与原生部署文档：[docs/installation/one-command.md](docs/installation/one-command.md)、[docs/installation/native.md](docs/installation/native.md)
+- v2.0.1 正式发布说明：[docs/release/release-notes-v2.0.1.md](docs/release/release-notes-v2.0.1.md)
 - v2.0.0 正式发布说明：[docs/release/release-notes-v2.0.0.md](docs/release/release-notes-v2.0.0.md)
 - 历史基线记录：[CURRENT_BASELINE.md](CURRENT_BASELINE.md)

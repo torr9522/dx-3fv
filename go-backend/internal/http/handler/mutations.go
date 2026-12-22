@@ -785,7 +785,7 @@ func resolveLocalNodeInstallVersion() string {
 	if v != "" && v != "dev" {
 		return v
 	}
-	return "v2.0.0"
+	return "v2.0.1"
 }
 
 func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {

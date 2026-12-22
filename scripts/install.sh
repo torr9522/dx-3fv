@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-INSTALLER_VERSION="2.0.0"
-DEFAULT_VERSION="v2.0.0"
+INSTALLER_VERSION="2.0.1"
+DEFAULT_VERSION="v2.0.1"
 REPOSITORY="torr9522/dx-3fv"
 PANEL_ADDR="127.0.0.1:17365"
 STAGING_CA="https://acme-staging-v02.api.letsencrypt.org/directory"
@@ -71,7 +71,7 @@ Environment for unattended acceptance:
   DX3FV_ADMIN_USERNAME  Required with custom mode
   DX3FV_ADMIN_PASSWORD  Required with custom mode
 
-This official installer defaults to v2.0.0 and downloads explicit
+This official installer defaults to v2.0.1 and downloads explicit
 versioned GitHub Release tarballs with mandatory SHA256 verification.
 EOF
 }
