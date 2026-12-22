@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-INSTALLER_VERSION="1.0.12"
-DEFAULT_VERSION="v1.0.12"
+INSTALLER_VERSION="2.0.0-rc.1"
+DEFAULT_VERSION="v2.0.0-rc.1"
 REPOSITORY="torr9522/dx-3fv"
 PANEL_ADDR="127.0.0.1:17365"
 STAGING_CA="https://acme-staging-v02.api.letsencrypt.org/directory"
@@ -57,7 +57,7 @@ usage() {
   cat <<'EOF'
 DX-3FV one-command installer (Debian 12 amd64)
 
-Usage: bash install.sh [--version VERSION] [--ref GIT_REF] [--non-interactive]
+Usage: bash install.sh [--version VERSION] [--ref GIT_REF] [--non-interactive] [--uninstall [--purge-data]]
 
 Environment for unattended acceptance:
   DX3FV_DOMAIN          Required domain
@@ -66,8 +66,8 @@ Environment for unattended acceptance:
   DX3FV_ADMIN_USERNAME  Required with custom mode
   DX3FV_ADMIN_PASSWORD  Required with custom mode
 
-The stable installer defaults to the fixed v1.0.12 tag; --version never
-follows latest or an unversioned development artifact.
+This candidate installer defaults to v2.0.0-rc.1 and downloads explicit
+versioned GitHub Release tarballs with mandatory SHA256 verification.
 EOF
 }
 
@@ -107,6 +107,7 @@ artifact_name() {
     v1.0.10) printf 'dx-3fv-v1.0.10.tar.gz\n' ;;
     v1.0.11) printf 'dx-3fv-v1.0.11.tar.gz\n' ;;
     v1.0.12) printf 'dx-3fv-v1.0.12.tar.gz\n' ;;
+    v2.[0-9]*) [[ "$1" =~ ^v2\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] && printf 'dx-3fv-%s.tar.gz\n' "$1" || return 1 ;;
     *) return 1 ;;
   esac
 }
@@ -249,13 +250,54 @@ verify_dns() {
 }
 
 download_release() {
-  local version=$1 ref=$2 output=$3 name expected url
+  local version=$1 ref=$2 output=$3 name expected url sha_url sha_file
   name=$(artifact_name "$version") || fail "不支持的固定版本: $version"
+  if [[ "$version" == v2.* ]]; then
+    url="https://github.com/${REPOSITORY}/releases/download/${version}/${name}"
+    sha_url="${url}.sha256"
+    sha_file="${output}.sha256"
+    log "从 GitHub Release 下载并校验 ${version}"
+    curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "$sha_url" -o "$sha_file" || fail "无法从 GitHub Release 下载校验文件: ${sha_url}"
+    expected=$(awk 'NR==1 {print $1}' "$sha_file")
+    [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]] || fail "校验文件格式无效: ${sha_url}"
+    curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "$url" -o "$output" || fail "无法从 GitHub Release 下载安装包: ${url}"
+    printf '%s  %s\n' "$expected" "$output" | sha256sum -c - || fail "安装包 SHA256 校验失败，已中止安装"
+    return 0
+  fi
   expected=$(artifact_sha256 "$version") || fail "版本缺少 SHA256: $version"
   url="https://raw.githubusercontent.com/${REPOSITORY}/${ref}/release/artifacts/${name}"
   log "下载并校验 ${version}"
   curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "$url" -o "$output"
   printf '%s  %s\n' "$expected" "$output" | sha256sum -c -
+}
+
+run_uninstall() {
+  local purge_data=$1
+  [[ $EUID -eq 0 ]] || fail "必须以 root 运行"
+  if [[ -x /opt/dx-3fv/current/scripts/uninstall-native.sh ]]; then
+    if [[ "$purge_data" == true ]]; then
+      /opt/dx-3fv/current/scripts/uninstall-native.sh --purge-data
+    else
+      /opt/dx-3fv/current/scripts/uninstall-native.sh
+    fi
+    return 0
+  fi
+  log "停止并卸载 DX-3FV Panel（仅清理 DX-3FV 自身资产）"
+  systemctl disable --now dx-3fv-panel.service >/dev/null 2>&1 || true
+  if [[ -f /etc/caddy/conf.d/dx-3fv.caddy ]]; then
+    rm -f -- /etc/caddy/conf.d/dx-3fv.caddy
+    if command -v caddy >/dev/null 2>&1 && [[ -f /etc/caddy/Caddyfile ]] && caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      systemctl reload caddy >/dev/null 2>&1 || systemctl restart caddy >/dev/null 2>&1 || true
+    fi
+  fi
+  rm -f -- /etc/systemd/system/dx-3fv-panel.service /etc/logrotate.d/dx-3fv /etc/cron.daily/dx-3fv-log-cleanup /opt/dx-3fv/current
+  rm -rf -- /opt/dx-3fv /etc/dx-3fv /var/log/dx-3fv
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ "$purge_data" == true ]]; then
+    rm -rf -- /var/lib/dx-3fv /root/.config/dx-3fv/admin.env
+    rmdir --ignore-fail-on-non-empty /root/.config/dx-3fv >/dev/null 2>&1 || true
+  fi
+  log "DX-3FV Panel 卸载完成"
 }
 
 initialize_admin() {
@@ -368,16 +410,22 @@ wait_for_https() {
 }
 
 main() {
-  local version=$DEFAULT_VERSION ref=main non_interactive=false
+  local version=$DEFAULT_VERSION ref=main non_interactive=false do_uninstall=false purge_data=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --version) [[ $# -ge 2 ]] || fail "--version 缺少值"; version=$2; shift 2 ;;
       --ref) [[ $# -ge 2 ]] || fail "--ref 缺少值"; ref=$2; shift 2 ;;
       --non-interactive) non_interactive=true; shift ;;
+      --uninstall) do_uninstall=true; shift ;;
+      --purge-data) purge_data=true; shift ;;
       --help|-h) usage; exit 0 ;;
       *) fail "未知参数: $1" ;;
     esac
   done
+  if $do_uninstall; then
+    run_uninstall "$purge_data"
+    exit 0
+  fi
   if $non_interactive; then
     [[ -n ${DX3FV_DOMAIN:-} && -n ${DX3FV_ACME_MODE:-} && -n ${DX3FV_ADMIN_MODE:-} ]] ||
       fail "非交互模式缺少 DX3FV_DOMAIN/DX3FV_ACME_MODE/DX3FV_ADMIN_MODE"

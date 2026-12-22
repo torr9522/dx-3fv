@@ -71,6 +71,8 @@ cp "$repo_root/release/native/rollback-native.sh" "$stage/scripts/"
 cp "$repo_root/release/native/health-check.sh" "$stage/scripts/"
 cp "$repo_root/release/native/install-agent-native.sh" "$stage/scripts/"
 cp "$repo_root/release/native/dx-3fv-log-cleanup.sh" "$stage/scripts/"
+cp "$repo_root/release/native/uninstall-native.sh" "$stage/scripts/"
+cp "$repo_root/scripts/agent-install.sh" "$stage/scripts/"
 cp "$repo_root/release/native/migrations/README.md" "$stage/migrations/"
 cp "$repo_root/LICENSE" "$repo_root/LICENSE-APACHE" "$repo_root/NOTICE" \
   "$repo_root/README.md" "$repo_root/THIRD_PARTY_NOTICES.md" "$stage/"
@@ -136,6 +138,9 @@ git -C "$repo_root" archive --format=tar.gz --prefix="$release_name-source/" \
   cd "$output_root"
   sha256sum "$release_name.tar.gz" >"$release_name.tar.gz.sha256"
   sha256sum "$release_name-source.tar.gz" >"$release_name-source.tar.gz.sha256"
+  cp "$repo_root/scripts/agent-install.sh" "$output_root/install.sh"
+  chmod 0755 "$output_root/install.sh"
+  sha256sum install.sh >install.sh.sha256
 )
 
 printf '%s\n' "$stage" "$output_root/$release_name.tar.gz" \
