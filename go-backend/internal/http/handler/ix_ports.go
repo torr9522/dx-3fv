@@ -63,11 +63,16 @@ func (h *Handler) ixPortPoolUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID         int64  `json:"id"`
-		Name       string `json:"name"`
-		RangeStart int    `json:"rangeStart"`
-		RangeEnd   int    `json:"rangeEnd"`
-		Status     *int   `json:"status"`
+		ID          int64  `json:"id"`
+		NodeID      int64  `json:"nodeId"`
+		Name        string `json:"name"`
+		Kind        string `json:"kind"`
+		RangeStart  int    `json:"rangeStart"`
+		RangeEnd    int    `json:"rangeEnd"`
+		NextPort    int    `json:"nextPort"`
+		Status      *int   `json:"status"`
+		CreatedTime int64  `json:"createdTime"`
+		UpdatedTime int64  `json:"updatedTime"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.Err(500, "请求参数错误"))
