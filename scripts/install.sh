@@ -38,12 +38,17 @@ rollback_failed_install() {
         rm -f -- /etc/caddy/Caddyfile.dx3fv-preinstall
       fi
     fi
-    systemctl restart caddy >/dev/null 2>&1 || true
+    if command -v caddy >/dev/null 2>&1 && [[ -f /etc/caddy/Caddyfile ]] && caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      systemctl reload caddy >/dev/null 2>&1 || systemctl restart caddy >/dev/null 2>&1 || true
+    fi
     if [[ $ADMIN_ENV_CREATED == true ]]; then
       rm -f -- /root/.config/dx-3fv/admin.env
     fi
     rm -f -- /etc/systemd/system/dx-3fv-panel.service /opt/dx-3fv/current
-    rm -rf -- "/opt/dx-3fv/releases/dx-3fv-${SELECTED_VERSION}" /etc/dx-3fv /var/lib/dx-3fv /var/log/dx-3fv
+    if [[ -n ${SELECTED_VERSION:-} ]]; then
+      rm -rf -- "/opt/dx-3fv/releases/dx-3fv-${SELECTED_VERSION}"
+    fi
+    rm -rf -- /etc/dx-3fv /var/lib/dx-3fv /var/log/dx-3fv
     rmdir --ignore-fail-on-non-empty /opt/dx-3fv/releases /opt/dx-3fv >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
@@ -393,7 +398,11 @@ EOF
   chmod 0644 "$site"
   caddy validate --config "$caddyfile"
   systemctl enable caddy
-  systemctl restart caddy
+  if systemctl is-active --quiet caddy; then
+    systemctl reload caddy || systemctl restart caddy
+  else
+    systemctl start caddy
+  fi
 }
 
 wait_for_https() {

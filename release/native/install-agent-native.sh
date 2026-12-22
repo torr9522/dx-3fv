@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ "$(uname -m)" == "x86_64" ]] || { printf 'ERROR: 不支持的 CPU 架构 %s，当前仅支持 x86_64/amd64\n' "$(uname -m)" >&2; exit 1; }
 release_dir=${1:?usage: install-agent-native.sh RELEASE_DIR AGENT_CONFIG}
 agent_config=${2:?usage: install-agent-native.sh RELEASE_DIR AGENT_CONFIG}
 release_dir=$(realpath -- "$release_dir")
@@ -24,6 +25,7 @@ target="/opt/dx-3fv-agent/releases/dx-3fv-agent-$version"
 if [[ -e "$target" ]]; then
   if [[ "${DX3FV_ALLOW_REINSTALL:-0}" == "1" ]]; then
     systemctl stop dx-3fv-agent.service >/dev/null 2>&1 || true
+    [[ -n "$version" && "$target" == /opt/dx-3fv-agent/releases/dx-3fv-agent-* ]] || { printf 'Refusing unsafe target path: %s\n' "$target" >&2; exit 1; }
     rm -rf -- "$target"
   else
     printf 'Target agent release already exists: %s (set DX3FV_ALLOW_REINSTALL=1 to replace)\n' "$target" >&2

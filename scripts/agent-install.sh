@@ -8,6 +8,8 @@ PROXY_URL="${PROXY_URL:-}"
 INSTANCE="${DX3FV_AGENT_INSTANCE:-dx-3fv-agent}"
 PANEL_ADDR=""
 SECRET=""
+LOCAL_PACKAGE=""
+LOCAL_SHA256=""
 UNINSTALL=false
 WORK_DIR=""
 
@@ -37,6 +39,8 @@ while [[ $# -gt 0 ]]; do
     -s|--secret) [[ $# -ge 2 ]] || fail "-s 缺少节点密钥"; SECRET="$2"; shift 2 ;;
     -v|--version) [[ $# -ge 2 ]] || fail "--version 缺少版本号"; VERSION="$2"; shift 2 ;;
     --instance) [[ $# -ge 2 ]] || fail "--instance 缺少实例名"; INSTANCE="$2"; shift 2 ;;
+    --package) [[ $# -ge 2 ]] || fail "--package 缺少本地安装包路径"; LOCAL_PACKAGE="$2"; shift 2 ;;
+    --sha256) [[ $# -ge 2 ]] || fail "--sha256 缺少校验文件路径"; LOCAL_SHA256="$2"; shift 2 ;;
     --uninstall) UNINSTALL=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "未知参数: $1" ;;
@@ -65,9 +69,14 @@ fi
 [[ "$(uname -m)" == "x86_64" ]] || fail "当前只支持 x86_64/amd64"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || fail "无效版本号: $VERSION"
 
-if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip
+if [[ -z "$LOCAL_PACKAGE" ]]; then
+  if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip
+  fi
+else
+  command -v tar >/dev/null 2>&1 || fail "离线安装需要系统已安装 tar"
+  command -v sha256sum >/dev/null 2>&1 || fail "离线安装需要系统已安装 sha256sum"
 fi
 
 ca_bundle="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
@@ -79,23 +88,45 @@ clean_addr="${clean_addr#http://}"
 clean_addr="${clean_addr%/}"
 
 WORK_DIR=$(mktemp -d /var/tmp/dx-3fv-agent-install.XXXXXX)
-tar_name="dx-3fv-${VERSION}.tar.gz"
-sha_name="${tar_name}.sha256"
-base_url="https://github.com/${REPOSITORY}/releases/download/${VERSION}"
-if [[ "${PROXY_ENABLED,,}" == "true" && -n "$PROXY_URL" ]]; then
-  base_url="${PROXY_URL%/}/${base_url}"
+
+if [[ -n "$LOCAL_PACKAGE" ]]; then
+  [[ -f "$LOCAL_PACKAGE" ]] || fail "本地安装包不存在: $LOCAL_PACKAGE"
+  local_pkg_abs=$(realpath -- "$LOCAL_PACKAGE")
+  sha_file="$LOCAL_SHA256"
+  if [[ -z "$sha_file" && -f "${local_pkg_abs}.sha256" ]]; then
+    sha_file="${local_pkg_abs}.sha256"
+  fi
+  if [[ -n "$sha_file" ]]; then
+    [[ -f "$sha_file" ]] || fail "校验文件不存在: $sha_file"
+    expected_sha=$(awk 'NR==1 {print $1}' "$sha_file")
+    [[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]] || fail "校验文件格式无效: $sha_file"
+    printf '%s  %s\n' "$expected_sha" "$local_pkg_abs" | sha256sum -c - || fail "离线安装包 SHA256 校验失败，拒绝安装"
+  fi
+  log "使用本地离线安装包安装（不访问 GitHub）: ${local_pkg_abs}"
+  tar -xzf "$local_pkg_abs" -C "$WORK_DIR"
+  release_dir=$(find "$WORK_DIR" -mindepth 1 -maxdepth 1 -type d -name 'dx-3fv-*' | head -n 1)
+  [[ -n "$release_dir" && -f "${release_dir}/MANIFEST" ]] || fail "离线安装包目录结构无效"
+  VERSION=$(sed -n 's/^VERSION=//p' "${release_dir}/MANIFEST")
+  [[ -n "$VERSION" ]] || fail "离线安装包 MANIFEST 缺少 VERSION"
+else
+  tar_name="dx-3fv-${VERSION}.tar.gz"
+  sha_name="${tar_name}.sha256"
+  base_url="https://github.com/${REPOSITORY}/releases/download/${VERSION}"
+  if [[ "${PROXY_ENABLED,,}" == "true" && -n "$PROXY_URL" ]]; then
+    base_url="${PROXY_URL%/}/${base_url}"
+  fi
+
+  log "从 GitHub Release 下载 ${VERSION} (${tar_name})"
+  curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "${base_url}/${sha_name}" -o "${WORK_DIR}/${sha_name}" || fail "无法下载校验文件 ${sha_name}"
+  curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "${base_url}/${tar_name}" -o "${WORK_DIR}/${tar_name}" || fail "无法下载发布包 ${tar_name}"
+
+  expected_sha=$(awk 'NR==1 {print $1}' "${WORK_DIR}/${sha_name}")
+  [[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]] || fail "校验文件格式无效: ${sha_name}"
+  printf '%s  %s\n' "$expected_sha" "${WORK_DIR}/${tar_name}" | sha256sum -c - || fail "发布包 SHA256 校验失败，拒绝安装"
+
+  tar -xzf "${WORK_DIR}/${tar_name}" -C "$WORK_DIR"
+  release_dir="${WORK_DIR}/dx-3fv-${VERSION}"
 fi
-
-log "从 GitHub Release 下载 ${VERSION} (${tar_name})"
-curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "${base_url}/${sha_name}" -o "${WORK_DIR}/${sha_name}" || fail "无法下载校验文件 ${sha_name}"
-curl -fL --retry 3 --connect-timeout 15 --proto '=https' --tlsv1.2 "${base_url}/${tar_name}" -o "${WORK_DIR}/${tar_name}" || fail "无法下载发布包 ${tar_name}"
-
-expected_sha=$(awk 'NR==1 {print $1}' "${WORK_DIR}/${sha_name}")
-[[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]] || fail "校验文件格式无效: ${sha_name}"
-printf '%s  %s\n' "$expected_sha" "${WORK_DIR}/${tar_name}" | sha256sum -c - || fail "发布包 SHA256 校验失败，拒绝安装"
-
-tar -xzf "${WORK_DIR}/${tar_name}" -C "$WORK_DIR"
-release_dir="${WORK_DIR}/dx-3fv-${VERSION}"
 [[ -x "${release_dir}/bin/dx-3fv-agent" ]] || fail "发布包缺少 dx-3fv-agent 可执行文件"
 
 cfg_tmp="${WORK_DIR}/config.json"
