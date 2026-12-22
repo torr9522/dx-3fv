@@ -169,9 +169,6 @@ func (r *Repository) UpdateIXPortPoolGuarded(update *model.IXPortPool) (*model.I
 			return errors.New("端口范围无效，必须在 1-65535 之间且起点不大于终点")
 		}
 		status := update.Status
-		if status == 0 && update.Status == 0 {
-			status = current.Status
-		}
 		if status != 0 && status != 1 {
 			return errors.New("端口池状态无效")
 		}

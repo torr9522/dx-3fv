@@ -62,10 +62,29 @@ func (h *Handler) ixPortPoolUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
 		return
 	}
-	var pool model.IXPortPool
-	if err := decodeJSON(r.Body, &pool); err != nil {
+	var req struct {
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		RangeStart int    `json:"rangeStart"`
+		RangeEnd   int    `json:"rangeEnd"`
+		Status     *int   `json:"status"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.Err(500, "请求参数错误"))
 		return
+	}
+	status := 1
+	if req.Status != nil {
+		status = *req.Status
+	} else if existing, err := h.repo.GetIXPortPool(req.ID); err == nil && existing != nil {
+		status = existing.Status
+	}
+	pool := model.IXPortPool{
+		ID:         req.ID,
+		Name:       req.Name,
+		RangeStart: req.RangeStart,
+		RangeEnd:   req.RangeEnd,
+		Status:     status,
 	}
 	updated, err := h.repo.UpdateIXPortPoolGuarded(&pool)
 	if err != nil {
