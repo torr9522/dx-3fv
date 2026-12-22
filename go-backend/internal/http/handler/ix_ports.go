@@ -67,7 +67,26 @@ func (h *Handler) ixPortPoolUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, "请求参数错误"))
 		return
 	}
-	if err := h.repo.UpdateIXPortPool(&pool); err != nil {
+	updated, err := h.repo.UpdateIXPortPoolGuarded(&pool)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(updated))
+}
+
+func (h *Handler) ixPortPoolDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.ID <= 0 {
+		response.WriteJSON(w, response.Err(500, "请求参数错误"))
+		return
+	}
+	if err := h.repo.DeleteIXPortPool(req.ID); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -105,6 +124,24 @@ func (h *Handler) ixPortResourceUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.WriteJSON(w, response.OK(resource))
+}
+
+func (h *Handler) ixPortResourceDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !requireIXPortAdmin(w, r) {
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.ID <= 0 {
+		response.WriteJSON(w, response.Err(500, "请求参数错误"))
+		return
+	}
+	if err := h.repo.DeleteIXPortResource(req.ID); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(nil))
 }
 
 func (h *Handler) ixPortLeaseList(w http.ResponseWriter, r *http.Request) {

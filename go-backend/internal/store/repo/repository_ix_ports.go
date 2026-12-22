@@ -117,76 +117,12 @@ func (r *Repository) GetIXPortPool(id int64) (*model.IXPortPool, error) {
 }
 
 func (r *Repository) UpdateIXPortPool(update *model.IXPortPool) error {
-	if r == nil || r.db == nil || update == nil || update.ID <= 0 {
-		return errors.New("invalid port pool")
-	}
-	current, err := r.GetIXPortPool(update.ID)
-	if err != nil {
-		return err
-	}
-	if current == nil {
-		return errors.New("port pool not found")
-	}
-	name := strings.TrimSpace(update.Name)
-	if name == "" {
-		return errors.New("pool name is required")
-	}
-	start, end := update.RangeStart, update.RangeEnd
-	if current.Kind == IXPoolKindFull {
-		start, end = 1, 65535
-	}
-	if start <= 0 || end <= 0 || start > end || end > 65535 {
-		return errors.New("invalid port range")
-	}
-	status := update.Status
-	if status != 0 && status != 1 {
-		return errors.New("invalid pool status")
-	}
-	now := time.Now().UnixMilli()
-	return r.db.Model(&model.IXPortPool{}).Where("id = ?", current.ID).Updates(map[string]interface{}{
-		"name": name, "range_start": start, "range_end": end, "status": status, "updated_time": now,
-	}).Error
+	_, err := r.UpdateIXPortPoolGuarded(update)
+	return err
 }
 
 func (r *Repository) SaveIXPortResource(resource *model.IXPortResource) error {
-	if r == nil || r.db == nil || resource == nil {
-		return errors.New("repository not initialized")
-	}
-	if resource.PoolID <= 0 || resource.NodeID <= 0 || resource.InternalPort <= 0 || resource.InternalPort > 65535 {
-		return errors.New("invalid port resource")
-	}
-	pool, err := r.GetIXPortPool(resource.PoolID)
-	if err != nil {
-		return err
-	}
-	if pool == nil || pool.NodeID != resource.NodeID {
-		return errors.New("resource Node identity does not match its pool")
-	}
-	if resource.PublicPort == 0 {
-		resource.PublicPort = resource.InternalPort
-	}
-	if resource.PublicPort < 1 || resource.PublicPort > 65535 {
-		return errors.New("invalid public port")
-	}
-	if pool.Kind == IXPoolKindNAT && (resource.PublicPort < pool.RangeStart || resource.PublicPort > pool.RangeEnd) {
-		return errors.New("public port is outside the declared NAT range")
-	}
-	if resource.InternalPort == 22 {
-		resource.Excluded = true
-		if strings.TrimSpace(resource.ReservedReason) == "" {
-			resource.ReservedReason = "SSH"
-		}
-	}
-	resource.VerificationStatus = strings.ToLower(strings.TrimSpace(resource.VerificationStatus))
-	if resource.VerificationStatus == "" {
-		resource.VerificationStatus = "unverified"
-	}
-	now := time.Now().UnixMilli()
-	if resource.CreatedTime == 0 {
-		resource.CreatedTime = now
-	}
-	resource.UpdatedTime = now
-	return r.db.Save(resource).Error
+	return r.SaveIXPortResourceGuarded(resource)
 }
 
 func (r *Repository) GetIXPortResource(id int64) (*model.IXPortResource, error) {

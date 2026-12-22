@@ -748,7 +748,9 @@ export const createIXPortPool = (
   >,
 ) => Network.post<IXPortPoolApiItem>("/ix-port/pool/create", data);
 export const updateIXPortPool = (data: IXPortPoolApiItem) =>
-  Network.post("/ix-port/pool/update", data);
+  Network.post<IXPortPoolApiItem>("/ix-port/pool/update", data);
+export const deleteIXPortPool = (id: number) =>
+  Network.post("/ix-port/pool/delete", { id });
 export const getIXPortResources = (poolId: number) =>
   Network.get<IXPortResourceApiItem[]>("/ix-port/resource/list", { poolId });
 export const upsertIXPortResource = (
@@ -756,6 +758,8 @@ export const upsertIXPortResource = (
     id?: number;
   },
 ) => Network.post<IXPortResourceApiItem>("/ix-port/resource/upsert", data);
+export const deleteIXPortResource = (id: number) =>
+  Network.post("/ix-port/resource/delete", { id });
 export const getIXPortLeases = () =>
   Network.get<IXPortLeaseApiItem[]>("/ix-port/lease/list");
 
