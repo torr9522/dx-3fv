@@ -26,6 +26,16 @@ func DefaultRuntimeConfigPath(explicitCfgFile string) string {
 // "<path>.corrupt.<unix_nano>" and replaced with "{}\n" so the Agent can boot,
 // reconnect to Panel, and receive a full runtime resync instead of crash-looping.
 func QuarantineCorruptJSONConfig(path string) (bool, string, error) {
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return false, "", nil
+		}
+		return false, "", statErr
+	}
+	if !info.Mode().IsRegular() {
+		return false, "", nil
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -52,6 +62,9 @@ func BackupAndResetRuntimeConfig(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", os.ErrInvalid
 	}
 	perm := info.Mode().Perm()
 	if perm == 0 {
