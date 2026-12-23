@@ -16,7 +16,7 @@
 - **Panel 服务器**：Debian 12（Bookworm），`x86_64 / amd64`，≥ 512 MiB 内存，≥ 512 MiB 可用磁盘，已解析到本机的独立域名（Caddy 自动签发 HTTPS；与同机其他 Caddy 网站安全共存，安装/卸载/升级优先平滑 reload）。
 - **Agent 节点**：Linux `x86_64 / amd64`（推荐 Debian 12），具备有效系统 CA 证书包；支持在线安装，也支持在无法访问 GitHub 的服务器上使用本地离线安装包 `--package` 零外网安装。
 
-## 快速安装（v2.0.1 正式版）
+## 快速安装（v2.0.2 正式版）
 
 ### 1. 一键安装 Panel（Debian 12 amd64）
 
@@ -45,10 +45,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts
 
 **离线安装（适用于国内前置 / IX 等无法访问 GitHub 的节点）：**
 
-将已下载并校验的 `dx-3fv-v2.0.1.tar.gz`、`dx-3fv-v2.0.1.tar.gz.sha256` 与 `install.sh` 上传至目标节点后执行：
+将已下载并校验的 `dx-3fv-v2.0.2.tar.gz`、`dx-3fv-v2.0.2.tar.gz.sha256` 与 `install.sh` 上传至目标节点后执行：
 
 ```bash
-bash ./install.sh --package ./dx-3fv-v2.0.1.tar.gz -a <PANEL_DOMAIN> -s <NODE_SECRET>
+bash ./install.sh --package ./dx-3fv-v2.0.2.tar.gz -a <PANEL_DOMAIN> -s <NODE_SECRET>
 ```
 
 离线安装全程不访问 GitHub、不调用 `apt-get`，强制执行本地 SHA256 校验，校验失败自动中止。
@@ -78,10 +78,15 @@ bash ./install.sh --package ./dx-3fv-v2.0.1.tar.gz -a <PANEL_DOMAIN> -s <NODE_SE
 - 自 `v2.0.0` 起永久取消 RC / Beta / Alpha / Prerelease 预发布，所有对外版本均为经完整验证的正式版。
 - 版本号按严格十进制补丁位递增：`v2.0.0` → `v2.0.1` → … → `v2.0.9` → `v2.1.0`（不使用 `v2.0.10`，不覆盖已发布 Tag 与 Release）。
 
-## 文档与工程知识库
+## 文档与工程知识库（支持零聊天上下文独立二开）
 
-- 完整工程架构与维护交接手册：[docs/dx-3fv/KNOWLEDGE-BASE.md](docs/dx-3fv/KNOWLEDGE-BASE.md)
+- 未来开发者与 AI 无上下文接手指南：[docs/development/START-HERE.md](docs/development/START-HERE.md)
+- 完整工程架构与 36 项源码导航手册：[docs/dx-3fv/KNOWLEDGE-BASE.md](docs/dx-3fv/KNOWLEDGE-BASE.md)
+- 完整项目开发时间线与变更日志：[docs/history/development-timeline.md](docs/history/development-timeline.md)、[CHANGELOG.md](CHANGELOG.md)
+- 数据库 Schema 0–21 演进与状态维护：[docs/database/migrations.md](docs/database/migrations.md)
+- 历史 30 项踩坑与永久产品决策：[docs/history/pitfalls-and-decisions.md](docs/history/pitfalls-and-decisions.md)
+- 历史问题索引与脱敏总账（0230–0279）：[docs/issues/README.md](docs/issues/README.md)、[docs/issues/DX3FV-0230-to-0279-ledger.md](docs/issues/DX3FV-0230-to-0279-ledger.md)
+- 原生保留数据升级与回退手册：[docs/upgrade/native.md](docs/upgrade/native.md)
 - 一键安装与原生部署文档：[docs/installation/one-command.md](docs/installation/one-command.md)、[docs/installation/native.md](docs/installation/native.md)
-- v2.0.1 正式发布说明：[docs/release/release-notes-v2.0.1.md](docs/release/release-notes-v2.0.1.md)
-- v2.0.0 正式发布说明：[docs/release/release-notes-v2.0.0.md](docs/release/release-notes-v2.0.0.md)
-- 历史基线记录：[CURRENT_BASELINE.md](CURRENT_BASELINE.md)
+- v2.0.2 正式发布说明：[docs/release/release-notes-v2.0.2.md](docs/release/release-notes-v2.0.2.md)（历史：[v2.0.1](docs/release/release-notes-v2.0.1.md) / [v2.0.0](docs/release/release-notes-v2.0.0.md)）
+- 当前基线与 AI 开发规范：[CURRENT_BASELINE.md](CURRENT_BASELINE.md)、[AGENTS.md](AGENTS.md)

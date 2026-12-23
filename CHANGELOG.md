@@ -1,5 +1,35 @@
 # Changelog
 
+All notable changes to DX-3FV are documented in this file.
+
+> 版本发布制度（自 Round 16 起永久生效）：正式版本直接发布 Official Release，不再创建新的公开 RC / Beta / Alpha / Prerelease，版本号严格十进位递增（`v2.0.1 -> v2.0.2 -> ... -> v2.0.9 -> v2.1.0`）。
+
+## [v2.0.2] - 2026-12-23
+
+### 修复与加固
+- **统一三类转发业务入口端口策略 (`DX3FV-0278`)**：
+  - 多端口 `full` 入口端口池强制读取并遵守入口主机自身 `node.Port` 允许范围（手工输入、自动分配、编辑迁移临时租约与运行时绑定冲突重试全部统一受限），消除 `v2.0.1` 中多端口绕过主机端口下限的问题。
+  - 新增 `go-backend/internal/store/repo/port_range.go`，以精确分段成员校验替代 `parsePortRangeMinMax`，彻底修复不连续范围（如 `10001,12000-12005,20000-20002`）中间空洞端口可被放行的问题。
+  - `ixPortCandidates` 改为单次事务批量加载占用集合 `ixOccupiedPortSetTx`，消除循环内逐端口 SQL 查询风暴；高并发与耗尽场景毫秒级响应。
+  - `UpdateNode` 在共享端口写锁 `lockPortAllocationTx` 内原子执行主机端口范围收窄冲突检查，若存在活跃/暂停转发、多端口、保留租约、固定隧道端口或非 IX 测速端口位于新范围外，则拒绝修改并给出明确中文冲突列表。
+  - 单端口、共享隧道、多端口前端弹窗动态展示当前所选主机的实际允许端口范围并提前给出中文校验提示，不再写死 `10000-65535`；落地低端口（如 `80`/`443`）、IX NAT 中间端口与其他主机策略完全不受影响。
+- **原生升级与回退脚本停服前加固 (`DX3FV-0279`)**：
+  - `release/native/upgrade-native.sh` 在停止 Panel 前新增关键文件结构检查、`MANIFEST` 架构匹配校验与磁盘可用空间预检（含数据库备份余量），并统一安全写入 `FLUX_VERSION`。
+- **完整开发历史与无上下文接手知识库重建**：
+  - 新增 `docs/development/START-HERE.md`（含 3 个完整排障与二开范例）、`docs/history/pitfalls-and-decisions.md`（30 项历史踩坑与永久产品决策）、`docs/issues/DX3FV-0230-to-0279-ledger.md`（完整脱敏历史问题总账）及更新版 `KNOWLEDGE-BASE.md`、`development-timeline.md`、`docs/database/migrations.md`（Schema 0–21）、`AGENTS.md` 与 `docs/upgrade/native.md`。
+
+### 兼容性说明
+- 数据库 Schema 保持 **`21`**（`round14b-speedtest-only`），无结构变更。
+- `go-gost/` 与 Agent 源码无变更；实测 **`Panel v2.0.2 + Agent v2.0.1`** 完全兼容，生产环境可仅执行 Panel 保留数据升级实现业务转发零中断。
+
+## [v2.0.1] - 2026-12-22
+
+- 修复 `ixPortPoolUpdate` 在 `DisallowUnknownFields` 严格模式下拒收前端完整 `IXPortPool` JSON 载荷的问题 (`DX3FV-0277`)，补齐路由级回归测试并通过 19/19 真实 Chromium 全链路验收。
+
+## [v2.0.0] - 2026-12-22
+
+- 跨代正式稳定版（Schema 15 -> 21 `round14b-speedtest-only`）：涵盖分组协议锁定、单业务累计流量软限额、实时业务健康巡检与 7 天故障工单、独立业务监控页、主机管理合并 (`/hosts`)、链路管理 (`/links`) 与原生单连接 TCPv4 双向测速中心、节点中文事件日志与角色标签、在线切落地按服务关闭旧连接、500 目标公平轮转与写操作优先让路、IX 端口池与资源全量 CRUD、全站 Checkbox 文字点击修复、共享 Caddy 零中断 reload 与离线 `--package` Agent 安装。详见 [docs/history/development-timeline.md](./docs/history/development-timeline.md) 与 [docs/issues/DX3FV-0230-to-0279-ledger.md](./docs/issues/DX3FV-0230-to-0279-ledger.md)。
+
 本文件只概括公开里程碑，逐 Issue 证据位于 `docs/issues/`，完整时间线位于
 `docs/history/development-timeline.md`。
 

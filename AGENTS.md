@@ -1,75 +1,59 @@
-# AGENTS
+# AGENTS — DX-3FV 工程接手与开发规范
 
-FLVX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
+DX-3FV 是个人自用的 IPv4 流量转发管理面板与原生 Agent 体系（Go 原生 Panel + React/Vite 前端 + 定制 GOST v3 Agent，SQLite WAL / PostgreSQL）。
 
-## Session takeover
+## 无上下文接手必读顺序
 
-Before changing this repository, every new Codex/agent session must read
-`CURRENT_BASELINE.md`, then the architecture and Issue documents related to the
-task. Never modify code from an old chat summary alone. Verify the current
-function, data model, API contract, Schema and version directly from the
-checked-out source and remote references.
+任何新开启的 AI 或开发者会话在修改代码前，**必须依次阅读**：
+1. [CURRENT_BASELINE.md](./CURRENT_BASELINE.md)
+2. 本文档 `AGENTS.md`
+3. [docs/development/START-HERE.md](./docs/development/START-HERE.md)
+4. [docs/dx-3fv/KNOWLEDGE-BASE.md](./docs/dx-3fv/KNOWLEDGE-BASE.md)
+5. 任务对应模块的源码、`docs/database/migrations.md`、`docs/history/pitfalls-and-decisions.md` 与 `docs/issues/`
 
-Historical Issues and Release Notes are point-in-time evidence. Do not rewrite
-them to match the current release; put current conclusions in
-`CURRENT_BASELINE.md` or a new focused Issue.
+禁止仅凭历史聊天摘要修改代码；历史 Issue 与旧 Release Notes 为时间点证据，禁止回写篡改。
 
-## Structure
+## 仓库结构
 
-| Dir | Role | Entry |
-|-----|------|-------|
-| `go-backend/` | Admin API (GORM + SQLite/PG, net/http) | `cmd/paneld/main.go` |
-| `go-gost/` | Forwarding agent (forked GOST) | `main.go` |
-| `go-gost/x/` | Protocol handlers/dialers/listeners (own module) | — |
-| `vite-frontend/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
+| 目录 | 职责 | 入口 |
+|---|---|---|
+| `go-backend/` | Panel 控制面（Go + GORM + SQLite WAL / PostgreSQL） | `cmd/paneld/main.go` |
+| `go-gost/` | 转发数据面与受管 Agent（基于 GOST v3） | `main.go` |
+| `go-gost/x/` | 协议 Handler / Dialer / Listener / Socket 控制通道（独立模块） | `go-gost/go.mod` `replace => ./x` |
+| `vite-frontend/` | React 管理前端（shadcn bridge + Tailwind v4） | `src/App.tsx` |
+| `release/native/` | 原生 systemd / Caddy / 安装 / 升级 / 回退 / 卸载脚本 | `upgrade-native.sh` |
+| `scripts/` | 一键安装器、离线 Agent 安装器、正式/内部构建脚本 | `install.sh`, `build-native-release.sh` |
 
-`go-gost/go.mod` uses `replace github.com/go-gost/x => ./x`.
-
-## Commands
+## 常用开发与验证命令
 
 ```bash
-# Backend
-(cd go-backend && go run ./cmd/paneld)        # defaults to 127.0.0.1:6365
-(cd go-backend && make build)
-(cd go-backend && go test ./...)
+# 后端单测、竞态检查与全量验证
+(cd go-backend && CGO_ENABLED=1 go test -race ./internal/store/repo/... ./internal/http/handler/...)
+(cd go-backend && CGO_ENABLED=1 go test -p 1 ./...)
 
-# Frontend
-(cd vite-frontend && pnpm install)
-(cd vite-frontend && pnpm run dev)             # host 0.0.0.0:3000
-(cd vite-frontend && pnpm run build)           # tsc && vite build
-(cd vite-frontend && pnpm run lint)            # eslint --fix (no typecheck command)
+# Agent 回归测试
+(cd go-gost/x && CGO_ENABLED=1 go test ./socket/...)
 
-# Agent
-(cd go-gost && go run .)
+# 前端单测、TypeScript 检查与生产构建
+(cd vite-frontend && node --experimental-strip-types --test src/utils/*.test.ts src/layouts/*.test.ts)
+(cd vite-frontend && pnpm run build)
+
+# 原生制品构建（内部验证 vs 正式发布）
+bash scripts/build-native-dev.sh dev-local-test ./build/dev-releases
+bash scripts/build-native-release.sh vX.Y.Z ./build/releases
 ```
 
-## Conventions
+## 核心编码与运行约定
 
-- **Auth**: raw JWT in `Authorization` header — **no `Bearer` prefix** (both frontend and backend).
-- **API envelope**: all responses `{code, msg, data, ts}` (code 0 = success).
-- **Frontend UI**: import from `src/shadcn-bridge/heroui/*`, never `@heroui/*` or `@nextui-org/*`.
-- **Tailwind theme**: `globals.css` must import `tailwind-theme.pcss` or semantic classes break.
-- **Backend DB**: handlers use Repository methods, never `repo.DB()` directly.
-- **GORM models**: always define `TableName()` (GORM pluralizes by default).
-- **GORM tags**: no `type:jsonb` or `type:serial` (SQLite incompatible).
-- **Go versions**: all three modules require Go 1.26.11 or newer; CI reads the module's `go.mod`, and native releases pin Go 1.26.11. Do not use Go 1.27.0–1.27.3, which lack required standard-library fixes.
-- **Node.js versions**: `.node-version` pins 22.23.4 for CI; local builds also support patched 24.22.1+ and 26.12.1+ (CVE-2026-111497).
+- **认证头**：`Authorization` 传裸 JWT，**不要加 `Bearer ` 前缀**。
+- **统一 API 响应**：`{code, msg, data, ts}`，`code == 0` 表示成功。
+- **前端组件**：统一从 `src/shadcn-bridge/heroui/*` 导入；`globals.css` 必须保留 `tailwind-theme.pcss` 导入。
+- **数据库访问**：Handler 通过 `Repository` 方法访问数据库；所有 GORM 模型必须显式定义 `TableName()`；禁止使用 SQLite 不兼容的 `type:jsonb` / `type:serial`。
+- **端口资源强一致**：所有端口分配、占用核验与主机端口范围修改必须在 `lockPortAllocationTx` 写锁内执行，且以主机自身 `node.Port` 为权威允许范围；禁止硬编码特定主机规则，禁止限制落地低端口或 IX NAT 端口。
+- **固定工具链版本**：Go `1.26.11`（三模块 `go.mod` 一致，勿用 `1.27.0–1.27.3`）；Node `22.23.4`（`.node-version`）；`pnpm 10.28.1`。
 
-## Anti-patterns
+## 永久项目红线（严禁违背）
 
-- Don't edit `install.sh` or `panel_install.sh` locally (CI overwrites on release).
-- Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
-- Don't add frontend tests (no Vitest/Jest configured).
-- Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
-
-## Testing
-
-- Backend: `(cd go-backend && go test ./...)` — includes contract tests in `tests/contract/`.
-- Frontend: no test infrastructure.
-- CI runs one PostgreSQL contract test: env var `FLVX_POSTGRES_TEST_DSN`.
-
-## Build quirks
-
-- `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
-- `vite.config.ts`: `minify: false`, `treeshake: false` (debugging mode).
-- CI builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
+1. **版本发布制度**：永久取消新的公开 RC / Alpha / Beta / Preview / GitHub Prerelease。所有正式发版严格十进位递增（`v2.0.1 -> v2.0.2 -> ... -> v2.0.9 -> v2.1.0`，禁止 `v2.0.10`）；禁止覆盖已发布正式版本或移动 Tag；禁止 `force push`；纯文档修订可单独提交文档 Commit，无需单独发版。
+2. **永久废弃功能（禁止重新引入）**：服务器自动更换 / 永久接管 / 自动主机迁移（含 `node_takeover_task`）、第三方国内外外部测速、公共测速节点、UDP 测速、新增商业化多用户复杂功能、广州业务转发 TLS、无必要后台常驻服务。
+3. **运维安全边界**：禁止直接修改生产环境试错；共享多站点服务器严禁卸载共享 Caddy 或覆盖已有域名配置；公开仓库严禁出现真实生产/测试 IP、域名、密码、Secret、`.env`、私钥、machine-id 或未脱敏内部报告。
