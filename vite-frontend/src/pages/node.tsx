@@ -2133,13 +2133,13 @@ export default function NodePage() {
             classNames={{
               wrapper:
                 "bg-transparent p-0 shadow-none border-none overflow-auto rounded-2xl",
-              th: "bg-transparent text-default-600 font-semibold text-sm border-b border-white/20 dark:border-white/10 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
-              td: "py-3 border-b border-divider/50 group-data-[last=true]:border-b-0",
+              th: "bg-transparent text-default-600 font-semibold text-xs xl:text-sm border-b border-white/20 dark:border-white/10 px-1.5 xl:px-2 2xl:px-3 py-3 uppercase tracking-wider first:rounded-tl-[24px] last:rounded-tr-[24px]",
+              td: "px-1.5 xl:px-2 2xl:px-3 py-2.5 border-b border-divider/50 group-data-[last=true]:border-b-0",
               tr: "hover:bg-white/10 dark:hover:bg-white/5 transition-colors",
             }}
           >
             <TableHeader>
-              <TableColumn className="w-10 px-3">
+              <TableColumn className="w-8 px-1.5 xl:px-2">
                 <Checkbox
                   isSelected={
                     selectMode &&
@@ -2212,7 +2212,7 @@ export default function NodePage() {
 
                 return (
                   <TableRow key={node.id} className="border-b border-divider/60">
-                    <TableCell className="px-3">
+                    <TableCell className="px-1.5 xl:px-2">
                       <Checkbox
                         isSelected={selectedIds.has(node.id)}
                         onValueChange={(checked) => {
@@ -2231,7 +2231,7 @@ export default function NodePage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-1 min-w-[118px] 2xl:min-w-[165px]">
+                      <div className="flex flex-col gap-1 min-w-[104px] 2xl:min-w-[165px] max-w-[180px] 2xl:max-w-none">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`shrink-0 w-2 h-2 rounded-full ${
@@ -2242,7 +2242,7 @@ export default function NodePage() {
                                   : "bg-default-400"
                             } ${sys && node.connectionStatus === "online" ? "animate-pulse" : ""}`}
                           />
-                          <span className="font-medium text-foreground text-sm">
+                          <span className="font-medium text-foreground text-sm truncate max-w-[125px] 2xl:max-w-[200px]" title={node.name}>
                             {node.name}
                           </span>
                           <Chip className="h-5 px-1.5 text-[11px]" color={roleTag.color} size="sm" variant="flat">
@@ -2283,8 +2283,8 @@ export default function NodePage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[118px] 2xl:min-w-[165px]">
-                        <div className="flex items-center gap-1.5">
+                      <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[108px] 2xl:min-w-[165px]">
+                        <div className="flex items-center gap-1 flex-wrap">
                           <span className="text-foreground font-medium">
                             {isRemoteNode
                               ? (() => { try { return new URL(node.remoteUrl || "").hostname; } catch { return node.serverIp; } })()
@@ -2313,7 +2313,7 @@ export default function NodePage() {
                     </TableCell>
                     <TableCell>
                       {!isRemoteNode && node.connectionStatus === "online" && sys ? (
-                        <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[155px] 2xl:min-w-[210px]">
+                        <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[140px] 2xl:min-w-[210px]">
                           <div className="flex items-center gap-2 text-default-700 dark:text-default-300 flex-wrap">
                             <span>CPU {Number(sys.cpuUsage ?? 0).toFixed(1)}%</span>
                             <span>内存 {Number(sys.memoryUsage ?? 0).toFixed(1)}%</span>
@@ -2326,7 +2326,7 @@ export default function NodePage() {
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex items-center gap-2 text-[11px]">
+                          <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-[11px]">
                             <span className="text-primary">↑ {fmtRate(sys.uploadSpeed)}</span>
                             <span className="text-success">↓ {fmtRate(sys.downloadSpeed)}</span>
                             <span className="text-default-400">
@@ -2349,7 +2349,7 @@ export default function NodePage() {
                           {(() => {
                             const meta = getNodeVersionStatusMeta(node.version);
                             return (
-                              <Chip className="shrink-0 whitespace-nowrap max-w-[155px] 2xl:max-w-[220px] truncate h-5 text-[11px]" color={meta.color} size="sm" title={meta.label} variant="flat">
+                              <Chip className="shrink-0 whitespace-nowrap max-w-[112px] xl:max-w-[132px] 2xl:max-w-[210px] truncate h-5 text-[11px]" color={meta.color} size="sm" title={meta.label} variant="flat">
                                 {meta.label}
                               </Chip>
                             );
@@ -2375,10 +2375,10 @@ export default function NodePage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-wrap items-center gap-1 min-w-[144px] 2xl:min-w-[235px]">
+                      <div className="flex flex-wrap items-center gap-1 min-w-[122px] xl:min-w-[132px] 2xl:min-w-[235px]">
                         {!isRemoteNode && (
                           <Button
-                            className="h-6 px-2 min-w-0 text-xs"
+                            className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs"
                             color="primary"
                             isDisabled={node.connectionStatus !== "online"}
                             size="sm"
@@ -2390,7 +2390,7 @@ export default function NodePage() {
                         )}
                         {!isRemoteNode && (
                           <Button
-                            className="h-6 px-2 min-w-0 text-xs"
+                            className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs"
                             color="default"
                             size="sm"
                             variant="flat"
@@ -2401,7 +2401,7 @@ export default function NodePage() {
                         )}
                         {!isRemoteNode && (
                           <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-400"
+                            className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-400"
                             isLoading={node.copyLoading}
                             size="sm"
                             variant="flat"
@@ -2412,7 +2412,7 @@ export default function NodePage() {
                         )}
                         {!isRemoteNode && (
                           <Button
-                            className="h-6 px-2 min-w-0 text-xs bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-400"
+                            className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:text-indigo-400"
                             size="sm"
                             variant="flat"
                             onPress={() => handleEdit(node)}
@@ -2424,7 +2424,7 @@ export default function NodePage() {
                           <Dropdown placement="bottom-end">
                             <DropdownTrigger>
                               <Button
-                                className="h-6 px-2 min-w-0 text-xs"
+                                className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs"
                                 color="default"
                                 isLoading={node.upgradeLoading || node.rollbackLoading}
                                 size="sm"
@@ -2467,7 +2467,7 @@ export default function NodePage() {
                           </Dropdown>
                         )}
                         <Button
-                          className="h-6 px-2 min-w-0 text-xs bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 dark:text-rose-400"
+                          className="h-6 px-1.5 2xl:px-2 min-w-0 text-xs bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 dark:text-rose-400"
                           size="sm"
                           variant="flat"
                           onPress={() => handleDelete(node)}
