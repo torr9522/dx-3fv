@@ -136,6 +136,17 @@ else
 fi
 [[ -x "${release_dir}/bin/dx-3fv-agent" ]] || fail "发布包缺少 dx-3fv-agent 可执行文件"
 
+# Round 20 safety guard: prevent accidentally overwriting an existing normal forwarding Agent with landing mode
+if [[ "${AGENT_MODE:-normal}" == "landing" && "${ALLOW_MODE_SWITCH:-0}" != "1" ]]; then
+  existing_cfg="${OPT_DIR}/current/config.json"
+  existing_marker="${OPT_DIR}/current/.agent-mode"
+  if [[ -f "$existing_cfg" ]] && ! grep -q '"mode"[[:space:]]*:[[:space:]]*"landing"' "$existing_cfg" 2>/dev/null; then
+    if [[ ! -f "$existing_marker" ]] || [[ "$(tr -d '[:space:]' < "$existing_marker" 2>/dev/null)" != "landing" ]]; then
+      fail "检测到 ${OPT_DIR} 已存在完整转发模式（normal）的 Agent 配置，拒绝覆盖为落地模式（landing），避免中断既有转发业务。如确需切换，请显式设置 ALLOW_MODE_SWITCH=1。"
+    fi
+  fi
+fi
+
 cfg_tmp="${WORK_DIR}/config.json"
 (
   umask 077
@@ -155,6 +166,14 @@ cfg_tmp="${WORK_DIR}/config.json"
 
 if [[ "$INSTANCE" == "dx-3fv-agent" ]]; then
   DX3FV_ALLOW_REINSTALL=1 "${release_dir}/scripts/install-agent-native.sh" "$release_dir" "$cfg_tmp"
+  if [[ "${AGENT_MODE:-normal}" == "landing" ]]; then
+    printf 'landing\n' > "${OPT_DIR}/current/.agent-mode"
+    chmod 600 "${OPT_DIR}/current/.agent-mode"
+    mkdir -p "/etc/systemd/system/${INSTANCE}.service.d"
+    printf '[Service]\nEnvironment=DX3FV_AGENT_MODE=landing\n' > "/etc/systemd/system/${INSTANCE}.service.d/10-agent-mode.conf"
+    systemctl daemon-reload
+    systemctl restart "${INSTANCE}.service"
+  fi
 else
   # Isolated named instance installation (never touches default dx-3fv-agent)
   install -d -m 0755 "${OPT_DIR}/releases"
@@ -165,6 +184,10 @@ else
   install -d -m 0755 "$target"
   install -m 0755 "${release_dir}/bin/dx-3fv-agent" "${target}/dx-3fv-agent"
   install -m 0600 "$cfg_tmp" "${target}/config.json"
+  if [[ "${AGENT_MODE:-normal}" == "landing" ]]; then
+    printf 'landing\n' > "${target}/.agent-mode"
+    chmod 600 "${target}/.agent-mode"
+  fi
   install -m 0600 "${release_dir}/deploy/agent-gost.json" "${target}/gost.json"
   cat >"$UNIT_FILE" <<EOF
 [Unit]
@@ -178,6 +201,7 @@ User=root
 WorkingDirectory=${OPT_DIR}/current
 UMask=0027
 ExecStartPre=/bin/mkdir -p -m 0750 ${LOG_DIR}
+$(if [[ "${AGENT_MODE:-normal}" == "landing" ]]; then echo "Environment=DX3FV_AGENT_MODE=landing"; fi)
 ExecStart=${OPT_DIR}/current/dx-3fv-agent
 StandardOutput=append:${LOG_DIR}/agent.log
 StandardError=append:${LOG_DIR}/agent.log

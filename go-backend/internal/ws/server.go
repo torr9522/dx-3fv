@@ -123,6 +123,7 @@ type Server struct {
 	nodeLifecycleMu sync.Mutex
 	admins          map[*adminSession]struct{}
 	monitors        map[*monitorSession]struct{}
+	mismatchEventAt map[int64]int64
 	nodes           map[int64]*nodeSession
 	byConn          map[*websocket.Conn]*nodeSession
 	pending            map[string]pendingRequest
@@ -344,7 +345,20 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	agentMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	if agentMode == "landing" && !repo.IsLandingNodeRole(nodeRole) {
 		if s.repo != nil {
-			_ = s.repo.RecordNodeEvent(nodeID, "mode_mismatch", "error", "运行模式与节点角色不匹配", "Agent 运行在落地轻量模式（landing），但面板节点角色不是落地，已拒绝接入。", "agentMode=landing,nodeRole="+nodeRole, time.Now().UnixMilli())
+			nowMs := time.Now().UnixMilli()
+			s.mu.Lock()
+			if s.mismatchEventAt == nil {
+				s.mismatchEventAt = make(map[int64]int64)
+			}
+			lastEvt := s.mismatchEventAt[nodeID]
+			shouldLog := lastEvt == 0 || nowMs-lastEvt >= 60000
+			if shouldLog {
+				s.mismatchEventAt[nodeID] = nowMs
+			}
+			s.mu.Unlock()
+			if shouldLog {
+				_ = s.repo.RecordNodeEvent(nodeID, "mode_mismatch", "error", "运行模式与节点角色不匹配", "Agent 运行在落地轻量模式（landing），但面板节点角色不是落地，已拒绝接入。", "agentMode=landing,nodeRole="+nodeRole, nowMs)
+			}
 		}
 		http.Error(w, "agent mode=landing mismatches panel node role", http.StatusForbidden)
 		return
