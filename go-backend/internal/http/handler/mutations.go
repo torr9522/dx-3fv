@@ -1517,7 +1517,14 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// DX3FV-0194/0195: Metadata-only update (e.g. tunnel rename) on online nodes skips GOST runtime redeploy so active businesses are never interrupted.
+	// DX3FV-R21-02: Still verify required relay_endpoint_auth integrity (read-only, no generation) before returning success on metadata fast-path.
 	if sameTopology && ipPreference == oldIPPreference && h.allTunnelNodesOnline(runtimeState) {
+		if runtimeState.RelayAuthMode == relaysecurity.Required {
+			if err := h.resolveTunnelRelayAuth(nil, runtimeState, false); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
 		metaTx := h.repo.BeginTx()
 		if metaTx.Error != nil {
 			response.WriteJSON(w, response.Err(-2, metaTx.Error.Error()))
