@@ -2258,7 +2258,8 @@ export default function NodePage() {
                             (() => {
                               const lastHb = Number(node.liveness?.lastHeartbeat || 0);
                               const ageSec = lastHb > 0 ? Math.max(0, Math.floor((heartbeatNowMs - lastHb) / 1000)) : 0;
-                              if (ageSec <= 15) return null;
+                              const lagThresholdSec = node.role === "landing" ? 45 : 15;
+                              if (ageSec <= lagThresholdSec) return null;
                               return (
                                 <Chip
                                   className="h-5 px-1.5 text-[10px]"

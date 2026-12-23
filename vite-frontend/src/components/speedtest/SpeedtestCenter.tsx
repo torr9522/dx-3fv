@@ -539,7 +539,8 @@ export function SpeedtestCenter({
                   {liveNet[slot.host.id]?.updatedAt
                     ? (() => {
                         const sec = Math.max(1, Math.round((nowTick - liveNet[slot.host.id].updatedAt) / 1000));
-                        return sec > 15
+                        const lagThreshold = slot.host.role === "landing" ? 45 : 15;
+                        return sec > lagThreshold
                           ? `（心跳滞后 ${sec}s 前，通道可能波动）`
                           : `（心跳更新 ${sec}s 前）`;
                       })()
