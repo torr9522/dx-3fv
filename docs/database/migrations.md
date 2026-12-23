@@ -39,7 +39,7 @@
 
 | 数据表 | 核心职责 | 关键状态字段与维护语义 |
 |---|---|---|
-| `node` | 受管主机定义与资源边界 | `status`（1=在线/0=离线）、`role`（`entry`/`ix`）、`port`（权威允许入口端口范围，支持多段不连续）、`speedtest_port`（测速专用端口，所有转发分配必须避让） |
+| `node` | 受管主机定义与资源边界 | `status`（1=在线/0=离线）、`role`（`entry`/`ix`/`landing`）、`port`（权威允许入口端口范围，支持多段不连续）、`speedtest_port`（测速专用端口，所有转发分配必须避让） |
 | `forward` / `forward_port` | 单端口与共享隧道转发业务 | `status`（1=启用/0=暂停）、`limit_paused`（因流量限额自动暂停标记）、`traffic_reset_at`（重置时间戳） |
 | `forward_page_group` | 单端口与隧道页面业务分组 | `kind`（`single`/`tunnel`）、`protocol`（锁定分组协议，新增业务自动继承） |
 | `tunnel` / `chain_tunnel` | 共享隧道拓扑与固定中转端口 | 独立于页面分组生命周期；删空分组不删隧道 |
@@ -56,4 +56,4 @@
 
 - 任何新增表/列必须先写增量迁移测试（覆盖旧版 SQLite 与已标记当前版本但缺列的兼容场景），再递增 `currentSchemaVersion`。
 - 升级前必须执行 `sqlite3 /var/lib/dx-3fv/dx-3fv.db ".backup '...'"` 并核验 `PRAGMA integrity_check;`、`PRAGMA foreign_key_check;` 与文件权限 `0600 dx-3fv:dx-3fv`。
-- 同一 Schema 版本内（如 `v2.0.1 <-> v2.0.2`，均为 Schema 21）支持安全保留数据升级与纯二进制回退；跨 Schema 回退必须配对恢复升级前数据库备份，禁止旧二进制持续写入新 Schema。
+- 同一 Schema 版本内（如 `v2.0.1 <-> v2.0.2 <-> v2.0.3`，均为 Schema 21）支持安全保留数据升级与纯二进制回退（注意：从 `v2.0.3` 回退至 `v2.0.2` 前必须先删除所有 `landing` 角色主机）；跨 Schema 回退必须配对恢复升级前数据库备份，禁止旧二进制持续写入新 Schema。

@@ -7,7 +7,8 @@
 1. [CURRENT_BASELINE.md](../../CURRENT_BASELINE.md) — 确认当前正式版本、Schema 版本、永久放弃方向与版本制度。
 2. [AGENTS.md](../../AGENTS.md) — 了解仓库结构、工具链版本、编码约定与禁止事项。
 3. 本文档（`docs/development/START-HERE.md`） — 掌握无上下文接手纪律与三个实操范例。
-4. [docs/dx-3fv/KNOWLEDGE-BASE.md](../dx-3fv/KNOWLEDGE-BASE.md) — 阅读总架构、Mermaid 数据流、36 项源码修改导航与真实前端路由表。
+4. [docs/development/SKILL-TREE.md](./SKILL-TREE.md)（24 节完整工程技能树）
+5. [docs/dx-3fv/KNOWLEDGE-BASE.md](../dx-3fv/KNOWLEDGE-BASE.md) — 阅读总架构、Mermaid 数据流、36 项源码修改导航与真实前端路由表。
 5. [docs/history/development-timeline.md](../history/development-timeline.md) 与 [CHANGELOG.md](../../CHANGELOG.md) — 理解从 FLVX 基线、`v1.0.12` 到 `v2.0.0` / `v2.0.1` / `v2.0.2` 的完整演进脉络。
 6. [docs/database/migrations.md](../database/migrations.md) — 核对 Schema 0–21 演进、两版历史 Schema 21 差异及全部核心状态字段语义。
 7. [docs/history/pitfalls-and-decisions.md](../history/pitfalls-and-decisions.md) — 避开已踩过的 30 个真实工程坑，遵守已冻结产品决策。
@@ -74,3 +75,15 @@
    - 查看 `go-backend/internal/http/handler/business_health.go` 的每节点共享信号量（上限 ≤ 6）与写操作优先让路（`activeConfigActions` / `beginConfigAction`）。
    - 查看 `go-gost/x/socket/websocket_reporter.go` 的只读命令并发池（`maxConcurrentReadCommands=16`）与配置写期间 `TcpPing` 节流（`mutationPending` 期间 ≤ 4，对应 `DX3FV-0264`）。
    - 查看 `/hosts` 节点的中文事件日志弹窗与 `dx-3fv-panel.service` / `dx-3fv-agent.service` 最近 `journalctl` 错误日志，确认是否存在未清理的孤儿监听、端口冲突或网络抖动。
+
+### 示例四：修改 Agent 轻量落地模式或自有主机测速方向
+
+1. **先确认双模式与角色隔离入口**：
+   - Agent 模式解析与防降级守卫：`go-gost/config.go`（`NormalizeAgentMode`、`ResolveEffectiveAgentMode`）与 `go-gost/main.go`（启动早期跳过 GOST 转发运行时初始化）。
+   - Agent 轻量上报与本地白名单：`go-gost/x/socket/websocket_reporter.go`（`StartLandingWebSocketReporter`、`IsLandingAgentCommandAllowed`）。
+   - Panel 侧模式冲突预检与命令白名单：`go-backend/internal/ws/server.go`（`handleNode` 升级前 `mode_mismatch` 预检限频、`IsLandingNodeCommandAllowed`）。
+   - 测速方向选择与互斥释放：`go-backend/internal/http/handler/speedtest.go`（`selectSpeedtestDirection`、`speedtestStart`、`abortSpeedtestTask`、`handleSpeedtestNodeOffline`）。
+   - 前端心跳滞后阈值：`vite-frontend/src/pages/node/display.ts`（修改采样周期时必须同步调整 45 秒滞后判定阈值）。
+2. **必须通过的验证**：
+   - 运行 `(cd go-gost && GOTOOLCHAIN=go1.26.11 go test -race ./...)`、`(cd go-gost/x && GOTOOLCHAIN=go1.26.11 go test -race ./socket/...)`、`(cd go-backend && GOTOOLCHAIN=go1.26.11 go test -race ./internal/ws/... ./internal/http/handler/ -run 'Test.*Landing|Test.*Speedtest')`。
+   - 验证损坏配置文件时落地模式不会静默回退到 `normal`，验证测速结束后监听端口立即释放且不写入业务流量计数。

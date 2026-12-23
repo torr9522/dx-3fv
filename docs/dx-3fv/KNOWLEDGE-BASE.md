@@ -176,3 +176,18 @@ flowchart LR
 - **Node.js / pnpm**：`Node 22.23.4`（`.node-version`），`pnpm 10.28.1`。
 - **支持平台**：Debian 12 `amd64`（主验收平台，原生非 Docker）。
 - **版本发布铁律**：不再发布任何 RC/Alpha/Beta/Prerelease；正式版本号严格十进位递增（`v2.0.1 -> v2.0.2 -> ... -> v2.0.9 -> v2.1.0`，禁止 `v2.0.10`）；禁止覆盖既有正式 Tag 或 Release，禁止 `force push`。
+
+---
+
+## 十二、v2.0.3 新增能力：落地角色与单二进制 Agent 轻量模式
+
+1. **为什么采用单二进制双模式（方案 B）而非独立第二套 Probe 或仅 Panel 屏蔽（方案 A）**：
+   - Round 19 对比验证了方案 A（原 Agent 不动，仅 Panel 屏蔽）与方案 B（单一 `dx-3fv-agent` 二进制通过 `mode=landing` 跳过转发运行时）。方案 B 既无需维护第二套二进制/安装体系，又在 Agent 进程启动早期彻底跳过 GOST 转发运行时、不枚举转发连接、空闲零监听并在本地拒绝一切转发指令，安全边界与维护成本显著优于方案 A。
+2. **核心实现与防呆守卫**：
+   - `go-gost/config.go:ResolveEffectiveAgentMode` 结合 `.agent-mode` 持久化标记，防止配置文件损坏时落地节点意外退回 `normal` 转发模式（`DX3FV-0282`）。
+   - `scripts/agent-install.sh` 阻止已有 `normal` 转发 Agent 被误覆盖为 `landing`。
+   - `go-backend/internal/ws/server.go:handleNode` 在升级 WebSocket 前预检 `mode_mismatch`（避免锁泄漏）并对事件日志按节点限频。
+   - 落地节点实时指标仅存 Panel 内存缓存（15 秒采样、45 秒心跳滞后阈值），不写历史指标表、不进入自动业务巡检、不绑定转发业务；删除落地主机不影响任何既有业务落地目标。
+3. **测速中心 6 组合与旧版 Agent 兼容**：
+   - `handler/speedtest.go:selectSpeedtestDirection` 支持 6 种自有受管主机组合的手动 TCP 双向测速。
+   - `Panel v2.0.3` 完全兼容既有 `Agent v2.0.1` / `v2.0.2`；生产仅升级 Panel 时无需升级或重启现有前置/IX Agent。

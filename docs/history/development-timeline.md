@@ -30,3 +30,19 @@
 - `v1.0.12` 及之前历史通过脱敏发布历史保留在 `docs/history/publication-mapping.md` 与 `archive/pre-v2.0.0-remote-20261222`。
 - `Round 14` 已废弃的服务器永久接管分支仅存在于私有归档标签 `archive/round14-with-takeover-20261221-235703`，未合入 `main`，其缺陷教训与废弃结论已完整脱敏记录于 [docs/history/pitfalls-and-decisions.md](./pitfalls-and-decisions.md) 与 [docs/issues/DX3FV-0230-to-0279-ledger.md](../issues/DX3FV-0230-to-0279-ledger.md)。
 - `DX3FV-0248` 与 `DX3FV-0249` 为 Round 14 回滚重编号跳号，历史上从未分配对应代码提交，已在 Issue 索引中如实标明。
+
+## Round 19（落地角色与轻量模式双方案对照实验）
+
+- 冻结 `v2.0.2` 正式稳定基线并建立永久开发构建机规范与后台任务强制回收制度。
+- 在隔离实验环境中并行实现并实机对照了方案 A（原 Agent 不变、Panel 侧角色隔离与内存指标缓存）与方案 B（复用单一 `dx-3fv-agent` 二进制，新增 `mode=landing` 启动早期跳过 GOST 转发运行时、15 秒轻量采样、空闲零监听、双侧白名单隔离转发命令）。
+- 实测结论：方案 B 在不增加第二套二进制维护负担的前提下提供进程级轻量运行与本地强隔离，正式选定方案 B 并归档终止方案 A。
+
+## Round 20（方案 B 正式化前深度复核与边界加固）
+
+- 围绕 `v2.0.3` 候选代码完成 7 组版本兼容矩阵、6 方向原生 TCP 测速及同源同目标校准、内存 `smaps_rollup`（PSS/RSS）对比观测与持续稳定性观察。
+- 修复 4 项关键边界缺陷并沉淀测试纪律：`.agent-mode` 防误降级与安装防覆盖/WS 冲突限频（`DX3FV-0282`）、非落地本地主机禁止空 `node.Port` 静默放宽（`DX3FV-0283`）、`1366×768` 主机表格响应优化与测速文案统一（`DX3FV-0284`），同时确认旧 `v2.0.1` `normal` Agent 无需升级即可与新版 Panel 协同工作。
+
+## Round 21（`v2.0.3` 正式发布、统一制品复验与生产 Panel 最小化升级）
+
+- 修复 `1280×720` 侧栏展开态下 `/hosts` 主机表格横向滚动溢出（`DX3FV-0285`）与 `tunnelUpdate` 元数据快速路径中继认证只读守卫（`DX3FV-0286`）。
+- 将 Panel、单二进制 Agent、前端与原生脚本统一到单一正式 Commit 构建，更新 24 节完整技能树（`docs/development/SKILL-TREE.md`）与开发知识库，通过脱敏审计、干净目录独立构建、公网重新下载复验、全新安装及 `v2.0.2 <-> v2.0.3` 保留数据升回退演练后正式发布 `v2.0.3` 并完成生产 Panel 最小化升级（生产前置与 IX Agent 保持 `v2.0.1` 不动）。

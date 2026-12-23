@@ -1,6 +1,6 @@
 # 原生保留数据升级与回退手册
 
-DX-3FV 常规维护版本（如 `v2.0.1 -> v2.0.2`）优先采用**保留数据原子升级**，无需重新安装面板、无需重建节点、无需重新录入业务、无需修改客户端订阅。
+DX-3FV 常规维护版本（如 `v2.0.2 -> v2.0.3`）优先采用**保留数据原子升级**，无需重新安装面板、无需重建节点、无需重新录入业务、无需修改客户端订阅。
 
 > 设置页的“检查更新”仅在管理员手动点击时查询 `https://github.com/torr9522/dx-3fv`，不会自动下载或静默变更线上服务。
 
@@ -19,7 +19,7 @@ DX-3FV 常规维护版本（如 `v2.0.1 -> v2.0.2`）优先采用**保留数据�
    ```
 4. 额外保存一份离机一致性备份（数据库 + `/etc/dx-3fv/panel.env` + `/etc/caddy/conf.d/dx-3fv.caddy`）；禁止泄露凭据内容。
 5. 检查本次更新是否修改了 `go-gost/`：
-   - 若 `go-gost/` 未修改且已验证新版 Panel 兼容旧版 Agent（例如 `Panel v2.0.2 + Agent v2.0.1`），**生产环境优先仅升级 Panel**，保持现有 Agent 与转发业务零中断运行。
+   - 若 `go-gost/` 未修改且已验证新版 Panel 兼容旧版 Agent（例如 `Panel v2.0.3 + Agent v2.0.1 / v2.0.2`），**生产环境优先仅升级 Panel**，保持现有 Agent 与转发业务零中断运行。
 
 ## 二、执行 Panel 保留数据升级
 
@@ -45,6 +45,8 @@ sudo /opt/dx-3fv/current/scripts/rollback-native.sh
 # 如跨 Schema 升级需同时恢复升级前数据库备份：
 sudo /opt/dx-3fv/current/scripts/rollback-native.sh /opt/dx-3fv/releases/dx-3fv-v2.0.1 /var/lib/dx-3fv/backups/<UTC_TS>/dx-3fv.db
 ```
+
+> **从 `v2.0.3` 回退至 `v2.0.2` 特别提示**：虽同为 Schema `21` 支持保留最新业务数据执行程序回退，但回退前必须先在面板中隔离并移除所有 `landing` 角色主机（并停止对应落地机 Agent），避免旧版面板无法识别 `landing` 角色。
 
 ## 四、Agent 在线与离线安装 / 升级
 
