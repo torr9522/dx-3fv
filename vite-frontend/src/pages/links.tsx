@@ -58,7 +58,7 @@ export default function LinksPage() {
         <span className="text-xs text-default-500">
           {activeTab === "tunnels"
             ? "管理广州前置到 IX 固定端口的非 TLS 真实隧道，支持测速与延迟探测"
-            : "自有受管主机间原生单连接 TCP 双向不限速测速（不包含海外落地）"}
+            : "自有受管主机间原生单连接 TCP 双向不限速测速（支持前置 / IX / 已接入落地主机）"}
         </span>
       </div>
 
