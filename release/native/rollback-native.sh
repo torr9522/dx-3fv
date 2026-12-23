@@ -64,7 +64,11 @@ if [[ -n "$database_backup" ]]; then
   fi
   restore_sqlite_backup "$database_backup"
 fi
-sed -i "s/^FLUX_VERSION=.*/FLUX_VERSION=$target_version/" /etc/dx-3fv/panel.env
+if grep -q '^FLUX_VERSION=' /etc/dx-3fv/panel.env; then
+  sed -i "s/^FLUX_VERSION=.*/FLUX_VERSION=$target_version/" /etc/dx-3fv/panel.env
+else
+  printf '\nFLUX_VERSION=%s\n' "$target_version" >>/etc/dx-3fv/panel.env
+fi
 ln -sfn "$target" /opt/dx-3fv/current
 systemctl start dx-3fv-panel.service
 if ! "$target/scripts/health-check.sh"; then

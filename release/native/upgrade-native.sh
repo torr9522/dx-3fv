@@ -3,14 +3,65 @@ set -euo pipefail
 
 release_dir=${1:?usage: upgrade-native.sh RELEASE_DIR}
 release_dir=$(realpath -- "$release_dir")
+
+# Pre-stop validation: abort cleanly with zero Panel downtime on malformed/incompatible packages.
+for required in MANIFEST SHA256SUMS bin/dx-3fv-paneld scripts/health-check.sh deploy/dx-3fv-panel.service; do
+  if [[ ! -e "$release_dir/$required" ]]; then
+    echo "升级失败：发布包结构不完整，缺少 $required" >&2
+    exit 1
+  fi
+done
 test -x "$release_dir/bin/dx-3fv-paneld"
+
+manifest_arch=$(sed -n 's/^ARCH=//p' "$release_dir/MANIFEST" | head -n 1 | tr -d '[:space:]')
+if [[ -n "$manifest_arch" ]]; then
+  host_arch=$(uname -m)
+  case "$host_arch" in
+    x86_64|amd64) host_norm="amd64" ;;
+    aarch64|arm64) host_norm="arm64" ;;
+    *) host_norm="$host_arch" ;;
+  esac
+  if [[ "$manifest_arch" != "$host_norm" ]]; then
+    echo "升级失败：发布包架构 ($manifest_arch) 与当前主机架构 ($host_norm/$host_arch) 不匹配" >&2
+    exit 1
+  fi
+fi
+
 (cd "$release_dir" && sha256sum -c SHA256SUMS)
-version=$(sed -n 's/^VERSION=//p' "$release_dir/MANIFEST")
+version=$(sed -n 's/^VERSION=//p' "$release_dir/MANIFEST" | head -n 1 | tr -d '[:space:]')
 test -n "$version"
 target="/opt/dx-3fv/releases/dx-3fv-$version"
-test ! -e "$target"
+if [[ -e "$target" ]]; then
+  echo "升级失败：目标版本目录已存在 ($target)" >&2
+  exit 1
+fi
 previous=$(readlink -f /opt/dx-3fv/current)
 test -n "$previous"
+
+# Disk space precheck before stopping Panel (configurable via DX3FV_MIN_FREE_MB, default 128MB + 2x DB size).
+min_free_mb=${DX3FV_MIN_FREE_MB:-128}
+if [[ -f /var/lib/dx-3fv/dx-3fv.db ]]; then
+  db_mb=$(( ($(stat -c '%s' /var/lib/dx-3fv/dx-3fv.db 2>/dev/null || echo 0) / 1048576) + 1 ))
+  min_free_mb=$(( min_free_mb + db_mb * 2 ))
+fi
+for check_path in /opt/dx-3fv /var/lib/dx-3fv; do
+  avail_mb=$(df -Pm "$check_path" | awk 'NR==2 {print $4}')
+  if [[ -n "$avail_mb" && "$avail_mb" -lt "$min_free_mb" ]]; then
+    echo "升级失败：$check_path 可用磁盘空间不足 (${avail_mb}MB < ${min_free_mb}MB)" >&2
+    exit 1
+  fi
+done
+
+upsert_flux_version() {
+  local env_file=$1
+  local new_ver=$2
+  if grep -q '^FLUX_VERSION=' "$env_file"; then
+    sed -i "s/^FLUX_VERSION=.*/FLUX_VERSION=$new_ver/" "$env_file"
+  else
+    printf '\nFLUX_VERSION=%s\n' "$new_ver" >>"$env_file"
+  fi
+}
+
 stopped=0
 env_changed=0
 target_created=0
@@ -62,7 +113,7 @@ fi
 cp -a "$release_dir" "$target"
 target_created=1
 chown -R root:root "$target"
-sed -i "s/^FLUX_VERSION=.*/FLUX_VERSION=$version/" /etc/dx-3fv/panel.env
+upsert_flux_version /etc/dx-3fv/panel.env "$version"
 env_changed=1
 install -d -m 0750 -o dx-3fv -g dx-3fv /var/log/dx-3fv
 if [[ -f "$target/deploy/dx-3fv-panel.service" ]]; then
