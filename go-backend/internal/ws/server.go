@@ -335,6 +335,20 @@ func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request, userID in
 }
 
 func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64, secret string) {
+	nodeRole := ""
+	if s.repo != nil {
+		if nRec, nErr := s.repo.GetNodeByID(nodeID); nErr == nil && nRec != nil {
+			nodeRole = strings.ToLower(strings.TrimSpace(nRec.Role))
+		}
+	}
+	agentMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if agentMode == "landing" && !repo.IsLandingNodeRole(nodeRole) {
+		if s.repo != nil {
+			_ = s.repo.RecordNodeEvent(nodeID, "mode_mismatch", "error", "运行模式与节点角色不匹配", "Agent 运行在落地轻量模式（landing），但面板节点角色不是落地，已拒绝接入。", "agentMode=landing,nodeRole="+nodeRole, time.Now().UnixMilli())
+		}
+		http.Error(w, "agent mode=landing mismatches panel node role", http.StatusForbidden)
+		return
+	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -373,21 +387,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	if strings.TrimSpace(secret) != "" {
 		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
-	nodeRole := ""
-	if s.repo != nil {
-		if nRec, nErr := s.repo.GetNodeByID(nodeID); nErr == nil && nRec != nil {
-			nodeRole = strings.ToLower(strings.TrimSpace(nRec.Role))
-		}
-	}
-	agentMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-	if agentMode == "landing" && !repo.IsLandingNodeRole(nodeRole) {
-		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "agent mode=landing mismatches panel node role"))
-		_ = conn.Close()
-		if s.repo != nil {
-			_ = s.repo.RecordNodeEvent(nodeID, "mode_mismatch", "error", "运行模式与节点角色不匹配", "Agent 运行在落地轻量模式（landing），但面板节点角色不是落地，已拒绝接入。", "agentMode=landing,nodeRole="+nodeRole, time.Now().UnixMilli())
-		}
-		return
-	}
+
 	ns := &nodeSession{nodeID: nodeID, generation: generation, role:        nodeRole,
 		secret: secret, conn: cw, crypto: nodeCrypto}
 	nowInitMs := time.Now().UnixMilli()

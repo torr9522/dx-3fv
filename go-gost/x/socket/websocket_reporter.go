@@ -712,6 +712,15 @@ func (w *WebSocketReporter) handleConnection() {
 	pingTicker := time.NewTicker(wsPingInterval)
 	defer pingTicker.Stop()
 
+	// 落地模式（默认15秒间隔）上线后立即上报一次初始指标，避免页面等待整个采样周期
+	if w.landingMode {
+		sysInfo := w.collectSystemInfo()
+		if err := w.sendSystemInfo(sysInfo); err != nil {
+			fmt.Printf("❌ 发送初始系统信息失败: %v，准备重连\n", err)
+			return
+		}
+	}
+
 	for {
 		select {
 		case <-w.ctx.Done():
