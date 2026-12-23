@@ -2324,9 +2324,6 @@ export default function NodePage() {
                                 {Math.max(0, Math.floor((Date.now() - sys.updatedAt) / 1000))}s前
                               </span>
                             ) : null}
-                            {typeof (sys as any).diskUsage === "number" && (
-                              <span>盘 {Number((sys as any).diskUsage).toFixed(0)}%</span>
-                            )}
                           </div>
                           <div className="flex items-center gap-2 text-[11px]">
                             <span className="text-primary">↑ {fmtRate(sys.uploadSpeed)}</span>
