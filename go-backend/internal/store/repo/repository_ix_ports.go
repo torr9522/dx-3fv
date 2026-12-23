@@ -317,7 +317,10 @@ func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, reque
 	}
 	nodePortSpec := strings.TrimSpace(node.Port)
 	var nodeSegments []PortRangeSegment
-	if nodePortSpec != "" && node.IsRemote != 1 {
+	if node.IsRemote != 1 {
+		if nodePortSpec == "" || len(ParsePortRangeSegments(nodePortSpec)) == 0 {
+			return nil, fmt.Errorf("节点 %s 未配置合法可用端口范围，拒绝静默放宽端口池范围，请先在主机管理中设置端口范围", node.Name)
+		}
 		nodeSegments = ParsePortRangeSegments(nodePortSpec)
 	} else {
 		nodeSegments = []PortRangeSegment{{Start: pool.RangeStart, End: pool.RangeEnd}}

@@ -180,8 +180,14 @@ func (r *Repository) CheckForwardPortAvailabilityTx(tx *gorm.DB, nodeID int64, p
 		return errNode
 	}
 	if errNode == nil {
-		if node.IsRemote != 1 && strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, port) {
-			return PortOutOfNodeRangeError(node.Name, port, node.Port)
+		if node.IsRemote != 1 {
+			spec := strings.TrimSpace(node.Port)
+			if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
+				return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
+			}
+			if !IsPortInRangeSpec(spec, port) {
+				return PortOutOfNodeRangeError(node.Name, port, spec)
+			}
 		}
 		if node.SpeedtestPort > 0 && node.SpeedtestPort == port {
 			return fmt.Errorf("端口 %d 已被该主机设为测速专用端口", port)
@@ -267,7 +273,11 @@ func (r *Repository) selectForwardPortTx(tx *gorm.DB, ids []int64, requested int
 			return 0, err
 		}
 		spec := strings.TrimSpace(node.Port)
-		if spec == "" {
+		if node.IsRemote != 1 {
+			if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
+				return 0, fmt.Errorf("节点 %s 未配置合法可用端口范围，拒绝静默放宽端口范围，请先在主机管理中设置端口范围", node.Name)
+			}
+		} else if spec == "" {
 			spec = "1000-65535"
 			if requested > 0 {
 				spec = "1-65535"
@@ -298,8 +308,8 @@ func (r *Repository) selectForwardPortTx(tx *gorm.DB, ids []int64, requested int
 			if requested == 22 {
 				return 0, errors.New("端口 22 为 SSH 保留端口，不可分配")
 			}
-			if node.IsRemote != 1 && strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, requested) {
-				return 0, PortOutOfNodeRangeError(node.Name, requested, node.Port)
+			if node.IsRemote != 1 && !IsPortInRangeSpec(spec, requested) {
+				return 0, PortOutOfNodeRangeError(node.Name, requested, spec)
 			}
 			if !available[requested] {
 				if availErr := r.CheckForwardPortAvailabilityTx(tx, id, requested, excludeForwardID); availErr != nil {
@@ -386,14 +396,20 @@ func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64
 		return errors.New("端口 22 为 SSH 保留端口，不可分配")
 	}
 	var node model.Node
-	if err := tx.Select("id, name, port").Where("id = ?", nodeID).First(&node).Error; err != nil {
+	if err := tx.Select("id, name, port, is_remote").Where("id = ?", nodeID).First(&node).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("节点不存在")
 		}
 		return err
 	}
-	if strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, port) {
-		return PortOutOfNodeRangeError(node.Name, port, node.Port)
+	if node.IsRemote != 1 {
+		spec := strings.TrimSpace(node.Port)
+		if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
+			return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
+		}
+		if !IsPortInRangeSpec(spec, port) {
+			return PortOutOfNodeRangeError(node.Name, port, spec)
+		}
 	}
 	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, excludeTunnelID)
 	if err != nil {

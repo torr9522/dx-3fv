@@ -606,20 +606,20 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		portFallback := strings.TrimSpace(currentNode.PortRange)
-		if portFallback == "" {
-			portFallback = "1000-65535"
-		}
-		newPortSpec = portFallback
+		newPortSpec = strings.TrimSpace(currentNode.PortRange)
 		if rawPort, hasPort := req["port"]; hasPort {
 			rawStr := strings.TrimSpace(asString(rawPort))
-			if rawStr != "" {
-				newPortSpec = rawStr
+			if rawStr == "" {
+				response.WriteJSON(w, response.ErrDefault("非落地节点的可用端口范围不能为空，请填写合法端口范围（如 10001-65535）"))
+				return
 			}
+			newPortSpec = rawStr
 		}
-		if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
+		if newPortSpec != "" {
+			if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
 		}
 	}
 	now := time.Now().UnixMilli()
@@ -3025,12 +3025,20 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	runtimePlacementChanged := tunnelChanged || entryChanged
 	removedNodeIDs := diffInt64s(oldNodeIDs, newNodeIDs)
 	keptNodeIDs := diffInt64s(oldNodeIDs, removedNodeIDs)
+	oldPortByNode := make(map[int64]int, len(oldPorts))
+	for _, op := range oldPorts {
+		oldPortByNode[op.NodeID] = op.Port
+	}
 	for _, nodeID := range fwdEntryNodes {
 		if port <= 0 {
 			break // Repository validates all nodes while allocating atomically.
 		}
 		node, nodeErr := h.getNodeRecord(nodeID)
 		if nodeErr != nil {
+			continue
+		}
+		portUnchangedOnNode := !runtimePlacementChanged && oldPortByNode[nodeID] == port
+		if portUnchangedOnNode && node.IsRemote != 1 && strings.TrimSpace(node.PortRange) == "" {
 			continue
 		}
 		if err := validateRemoteNodePort(node, port); err != nil {
@@ -6344,11 +6352,8 @@ func validateLocalNodePort(node *nodeRecord, port int) error {
 		return nil
 	}
 	portRange := strings.TrimSpace(node.PortRange)
-	if portRange == "" {
-		return nil
-	}
-	if len(repo.ParsePortRangeSegments(portRange)) == 0 {
-		return nil
+	if portRange == "" || len(repo.ParsePortRangeSegments(portRange)) == 0 {
+		return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
 	}
 	if !repo.IsPortInRangeSpec(portRange, port) {
 		return repo.PortOutOfNodeRangeError(node.Name, port, portRange)

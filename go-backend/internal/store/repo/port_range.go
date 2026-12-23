@@ -239,8 +239,8 @@ func (r *Repository) ValidateNodeAllowedEntryPortTx(tx *gorm.DB, nodeID int64, p
 		return nil
 	}
 	spec := strings.TrimSpace(node.Port)
-	if spec == "" {
-		return nil
+	if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
+		return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
 	}
 	if !IsPortInRangeSpec(spec, port) {
 		return PortOutOfNodeRangeError(node.Name, port, spec)
