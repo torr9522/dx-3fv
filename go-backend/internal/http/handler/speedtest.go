@@ -16,7 +16,7 @@ import (
 
 const (
 	speedtestNoticeText = "正在测速，当前网络质量可能受到影响。"
-	speedtestScopeText  = "本次测速范围为所选两台主机之间，不包含海外落地。"
+	speedtestScopeText  = "仅测试所选两台受管主机之间的网络速度，不包含其它业务链路。"
 	speedtestMaxDurSec  = 30
 )
 
@@ -243,29 +243,9 @@ func (h *Handler) speedtestStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Determine listening host & dialing host automatically so single dedicated port works cleanly across asymmetric NAT/IX links.
-	// When one host is role="ix" with a configured speedtest_port and the other is not IX (e.g. GZ entry),
-	// always prefer the IX host as the TCP listener (entry -> IX NAT business port is reliably reachable both directions on one TCP stream).
-	var listenNode, dialNode *model.Node
-	swapped := false
-	srcCanListen := srcNode.SpeedtestPort > 0 && resolveNodeConnectIP(srcNode) != ""
-	dstCanListen := dstNode.SpeedtestPort > 0 && resolveNodeConnectIP(dstNode) != ""
-	srcIsIX := strings.EqualFold(strings.TrimSpace(srcNode.Role), "ix")
-	dstIsIX := strings.EqualFold(strings.TrimSpace(dstNode.Role), "ix")
-	if srcIsIX && !dstIsIX && srcCanListen {
-		listenNode = srcNode
-		dialNode = dstNode
-		swapped = true
-	} else if dstCanListen {
-		listenNode = dstNode
-		dialNode = srcNode
-		swapped = false
-	} else if srcCanListen {
-		listenNode = srcNode
-		dialNode = dstNode
-		swapped = true
-	} else {
-		response.WriteJSON(w, response.Err(400, fmt.Sprintf("「%s」与「%s」均未配置测速专用端口，请先在主机管理中为至少一台主机配置测速专用端口", srcNode.Name, dstNode.Name)))
+	dialNode, listenNode, swapped, dirErr := selectSpeedtestDirection(srcNode, dstNode)
+	if dirErr != nil {
+		response.WriteJSON(w, response.Err(400, dirErr.Error()))
 		return
 	}
 	listenIP := resolveNodeConnectIP(listenNode)
@@ -634,4 +614,47 @@ func (h *Handler) handleSpeedtestProgress(nodeID int64, raw json.RawMessage) {
 			}
 		}()
 	}
+}
+
+// selectSpeedtestDirection determines which host temporarily listens on its dedicated speedtest port
+// and which host initiates the single TCPv4 dial across all 6 role combinations:
+//   - entry <-> ix: prefer IX listening (entry dials IX NAT port)
+//   - ix <-> landing / entry <-> landing: prefer landing listening (domestic entry/IX dials overseas landing)
+//   - same role or unset: prefer user-selected target listening, fallback to source if only source has a port
+func selectSpeedtestDirection(srcNode, dstNode *model.Node) (dialNode, listenNode *model.Node, swapped bool, err error) {
+	if srcNode == nil || dstNode == nil {
+		return nil, nil, false, fmt.Errorf("测速主机不存在")
+	}
+	srcCanListen := srcNode.SpeedtestPort > 0 && resolveNodeConnectIP(srcNode) != ""
+	dstCanListen := dstNode.SpeedtestPort > 0 && resolveNodeConnectIP(dstNode) != ""
+	if !srcCanListen && !dstCanListen {
+		return nil, nil, false, fmt.Errorf("「%s」与「%s」均未配置测速专用端口，请先在主机管理中为至少一台主机配置测速专用端口", srcNode.Name, dstNode.Name)
+	}
+	srcRole := strings.ToLower(strings.TrimSpace(srcNode.Role))
+	dstRole := strings.ToLower(strings.TrimSpace(dstNode.Role))
+
+	if dstRole == "landing" && srcRole != "landing" {
+		if dstCanListen {
+			return srcNode, dstNode, false, nil
+		}
+		return dstNode, srcNode, true, nil
+	}
+	if srcRole == "landing" && dstRole != "landing" {
+		if srcCanListen {
+			return dstNode, srcNode, true, nil
+		}
+		return srcNode, dstNode, false, nil
+	}
+
+	if srcRole == "ix" && dstRole != "ix" && srcCanListen {
+		return dstNode, srcNode, true, nil
+	}
+	if dstRole == "ix" && srcRole != "ix" && dstCanListen {
+		return srcNode, dstNode, false, nil
+	}
+
+	if dstCanListen {
+		return srcNode, dstNode, false, nil
+	}
+	return dstNode, srcNode, true, nil
 }

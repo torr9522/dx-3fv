@@ -143,7 +143,7 @@ export default function IXPortsPage() {
         ? targetId
         : nextPools[0]?.id || 0;
       setPools(nextPools);
-      setNodes((nodeResponse.data || []) as NodeOption[]);
+      setNodes(((nodeResponse.data || []) as NodeOption[]).filter((node) => node.role !== "landing"));
       setLeases(leaseResponse.data || []);
       setSelectedPoolId(nextPoolId);
       await loadResources(nextPoolId);

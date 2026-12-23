@@ -263,7 +263,7 @@ export default function MultiportPage() {
       setPaths(pathResponse.data || []);
       setRoutes(routeResponse.data || []);
       setPools(poolResponse.data || []);
-      setNodes((nodeResponse.data || []) as NodeOption[]);
+      setNodes(((nodeResponse.data || []) as NodeOption[]).filter((node) => node.role !== "landing"));
       const resourceEntries = await Promise.all(
         (poolResponse.data || [])
           .filter((pool) => pool.kind === "nat")

@@ -59,6 +59,7 @@ function formatRateBps(bps: number): string {
 function roleLabel(role?: string): string {
   if (role === "entry") return "广州前置";
   if (role === "ix") return "IX 中转";
+  if (role === "landing") return "落地主机";
   return "未设置角色";
 }
 
@@ -450,7 +451,7 @@ export function SpeedtestCenter({
       {/* Scope & impact notice */}
       <div className="rounded-xl border border-primary-200/70 bg-primary-50/50 dark:bg-primary-950/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-primary-700 dark:text-primary-300 font-medium">
-          本次测速范围为所选两台主机之间，不包含海外落地。原生单连接 TCP 双向不限速，不保存历史记录，关闭即清空。
+          仅测试所选两台受管主机之间的网络速度，不包含其它业务链路。原生单连接 TCP 双向不限速，不保存历史记录，关闭即清空。
         </span>
         {isRunning && (
           <Chip color="warning" size="sm" variant="flat">
@@ -486,7 +487,7 @@ export function SpeedtestCenter({
                 <span className="text-xs font-medium text-default-500">{slot.title}</span>
                 {slot.host && (
                   <div className="flex items-center gap-1.5">
-                    <Chip color={slot.host.role === "ix" ? "secondary" : "primary"} size="sm" variant="flat">
+                    <Chip color={slot.host.role === "ix" ? "secondary" : slot.host.role === "landing" ? "success" : "primary"} size="sm" variant="flat">
                       {roleLabel(slot.host.role)}
                     </Chip>
                     <Chip color={slot.host.status === 1 ? "success" : "danger"} size="sm" variant="flat">

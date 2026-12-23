@@ -366,7 +366,7 @@ export default function NodePage() {
     "list",
   );
   const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "error">("all");
-  const [roleFilter, setRoleFilter] = useState<"all" | "entry" | "ix">("all");
+  const [roleFilter, setRoleFilter] = useState<"all" | "entry" | "ix" | "landing">("all");
   const [speedtestModalNodeId, setSpeedtestModalNodeId] = useState<number | null>(null);
   const [speedtestPortNode, setSpeedtestPortNode] = useState<SpeedtestPortTarget | null>(null);
 
@@ -580,7 +580,20 @@ export default function NodePage() {
             : node.liveness?.state ||
               (node.status === 1 ? "online" : "offline"),
           syncError: node.syncError || undefined,
-          systemInfo: null,
+          systemInfo:
+            node.latestMetric && node.status === 1
+              ? {
+                  cpuUsage: Number(node.latestMetric.cpu_usage ?? 0),
+                  memoryUsage: Number(node.latestMetric.memory_usage ?? 0),
+                  diskUsage: Number(node.latestMetric.disk_usage ?? 0),
+                  uploadTraffic: Number(node.latestMetric.bytes_transmitted ?? 0),
+                  downloadTraffic: Number(node.latestMetric.bytes_received ?? 0),
+                  uploadSpeed: Number(node.latestMetric.net_out_speed ?? 0),
+                  downloadSpeed: Number(node.latestMetric.net_in_speed ?? 0),
+                  uptime: Number(node.latestMetric.uptime ?? 0),
+                  updatedAt: Number(node.latestMetric.updatedAt ?? 0),
+                }
+              : null,
           copyLoading: false,
         }));
 
@@ -717,6 +730,7 @@ export default function NodePage() {
             systemInfo: {
               cpuUsage: metric.cpuUsage ?? metric.cpu_usage ?? 0,
               memoryUsage: metric.memoryUsage ?? metric.memory_usage ?? 0,
+              updatedAt: Date.now(),
               uploadTraffic:
                 metric.netOutBytes ?? metric.bytes_transmitted ?? 0,
               downloadTraffic: metric.netInBytes ?? metric.bytes_received ?? 0,
@@ -955,10 +969,18 @@ export default function NodePage() {
       newErrors.udpListenAddr = udpListenerError;
     }
 
-    const portValidation = validatePort(form.port);
+    if (form.role !== "landing") {
+      const portValidation = validatePort(form.port);
 
-    if (!portValidation.valid) {
-      newErrors.port = portValidation.error || "端口格式错误";
+      if (!portValidation.valid) {
+        newErrors.port = portValidation.error || "端口格式错误";
+      }
+    } else if (form.port.trim()) {
+      const portValidation = validatePort(form.port);
+
+      if (!portValidation.valid) {
+        newErrors.port = portValidation.error || "端口格式错误";
+      }
     }
 
     if (form.forwardMode === "nftables") {
@@ -2049,6 +2071,7 @@ export default function NodePage() {
               ["all", "全部角色"],
               ["entry", "前置"],
               ["ix", "IX 中转"],
+              ["landing", "落地"],
             ] as const).map(([rk, rlbl]) => (
               <Button
                 key={rk}
@@ -2154,12 +2177,15 @@ export default function NodePage() {
                 const isRemoteNode = node.isRemote === 1;
                 const hasRemark = Boolean(node.remark?.trim());
                 const sys = node.systemInfo;
+                const isLandingNode = node.role === "landing";
                 const roleTag =
                   node.role === "entry"
                     ? { label: "前置", color: "primary" as const }
                     : node.role === "ix"
                       ? { label: "IX", color: "secondary" as const }
-                      : { label: "未设角色", color: "default" as const };
+                      : isLandingNode
+                        ? { label: "落地", color: "success" as const }
+                        : { label: "未设角色", color: "default" as const };
                 const fmtRate = (bps?: number) => {
                   const v = Number(bps ?? 0);
                   if (!Number.isFinite(v) || v <= 0) return "0 B/s";
@@ -2248,7 +2274,7 @@ export default function NodePage() {
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-default-500 whitespace-nowrap">
                           <span className="shrink-0">{node.connectionStatus === "online" ? "在线" : "离线"}</span>
-                          {node.liveness?.runtimeState === "degraded" && (
+                          {!isLandingNode && node.liveness?.runtimeState === "degraded" && (
                             <span className="text-danger shrink-0">· 运行异常</span>
                           )}
                           {hasRemark && <span className="truncate max-w-[140px]">· {node.remark}</span>}
@@ -2272,9 +2298,14 @@ export default function NodePage() {
                         {showEgress && (
                           <span className="text-[11px] text-default-400">出口：{node.egressIp}</span>
                         )}
-                        {!isRemoteNode && (
+                        {!isRemoteNode && !isLandingNode && (
                           <span className="text-[11px] text-default-500">
                             端口：{pu && pu.total > 0 ? `${pu.used}/${pu.total} (${pu.rangeStart}-${pu.rangeEnd})` : node.port || "-"}
+                          </span>
+                        )}
+                        {!isRemoteNode && isLandingNode && (
+                          <span className="text-[11px] text-success-600 dark:text-success-400">
+                            仅状态监控与原生测速（不参与转发）
                           </span>
                         )}
                       </div>
@@ -2282,9 +2313,17 @@ export default function NodePage() {
                     <TableCell>
                       {!isRemoteNode && node.connectionStatus === "online" && sys ? (
                         <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[210px]">
-                          <div className="flex items-center gap-2 text-default-700 dark:text-default-300">
+                          <div className="flex items-center gap-2 text-default-700 dark:text-default-300 flex-wrap">
                             <span>CPU {Number(sys.cpuUsage ?? 0).toFixed(1)}%</span>
                             <span>内存 {Number(sys.memoryUsage ?? 0).toFixed(1)}%</span>
+                            {typeof sys.diskUsage === "number" && (
+                              <span>磁盘 {Number(sys.diskUsage).toFixed(1)}%</span>
+                            )}
+                            {sys.updatedAt ? (
+                              <span className={Date.now() - sys.updatedAt > 45000 ? "text-warning text-[10px]" : "text-default-400 text-[10px]"}>
+                                {Math.max(0, Math.floor((Date.now() - sys.updatedAt) / 1000))}s前
+                              </span>
+                            ) : null}
                             {typeof (sys as any).diskUsage === "number" && (
                               <span>盘 {Number((sys as any).diskUsage).toFixed(0)}%</span>
                             )}
@@ -3066,16 +3105,24 @@ export default function NodePage() {
               />
 
               <Select
-                description="用于区分节点在转发路径中的职责（按节点 ID 绑定，不依赖名称或 IP 猜测）"
+                description={
+                  isEdit && form.role === "landing"
+                    ? "落地角色主机禁止通过常规编辑切换为转发节点；如需变更用途请删除后重新添加"
+                    : "用于区分节点职责（按节点 ID 绑定；落地角色仅用于监控与原生测速，不参与转发）"
+                }
+                isDisabled={isEdit && form.role === "landing"}
                 label="节点角色"
                 placeholder="请选择节点角色"
                 selectedKeys={[form.role || "unset"]}
                 variant="bordered"
                 onSelectionChange={(keys) => {
                   const selected = String(Array.from(keys)[0] || "unset");
+                  const nextRole = (selected === "unset" ? "" : selected) as NodeRole;
                   setForm((prev) => ({
                     ...prev,
-                    role: (selected === "unset" ? "" : selected) as NodeRole,
+                    role: nextRole,
+                    forwardMode: nextRole === "landing" ? "agent" : prev.forwardMode,
+                    port: nextRole === "landing" ? "" : prev.port || "1000-65535",
                   }));
                 }}
               >
@@ -3084,6 +3131,9 @@ export default function NodePage() {
                 </SelectItem>
                 <SelectItem key="ix" textValue="IX中转">
                   IX中转（承接入口转发并连接海外落地）
+                </SelectItem>
+                <SelectItem key="landing" textValue="落地">
+                  落地（仅查看服务器状态与原生测速，不参与转发）
                 </SelectItem>
                 <SelectItem key="unset" textValue="未设置">
                   未设置
@@ -3197,44 +3247,54 @@ export default function NodePage() {
                 />
               ) : null}
 
-              <Input
-                classNames={{
-                  input: "font-mono",
-                }}
-                description="支持单个端口(80)、多个端口(80,443)或端口范围(10000-65535)，多个可用逗号分隔"
-                errorMessage={errors.port}
-                isInvalid={!!errors.port}
-                label="可用端口"
-                placeholder="例如: 80,443,10000-65535"
-                value={form.port}
-                variant="bordered"
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, port: e.target.value }))
-                }
-              />
+              {form.role === "landing" ? (
+                <Alert
+                  color="success"
+                  description="落地角色仅用于查看 CPU/内存/磁盘/网速及原生 TCP 测速，无需配置转发端口范围或转发模式；创建后请单独配置测速专用端口。"
+                  variant="flat"
+                />
+              ) : (
+                <>
+                  <Input
+                    classNames={{
+                      input: "font-mono",
+                    }}
+                    description="支持单个端口(80)、多个端口(80,443)或端口范围(10000-65535)，多个可用逗号分隔"
+                    errorMessage={errors.port}
+                    isInvalid={!!errors.port}
+                    label="可用端口"
+                    placeholder="例如: 80,443,10000-65535"
+                    value={form.port}
+                    variant="bordered"
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, port: e.target.value }))
+                    }
+                  />
 
-              <Select
-                label="转发模式"
-                selectedKeys={[form.forwardMode]}
-                variant="bordered"
-                onSelectionChange={(keys) => {
-                  const selected = Array.from(keys)[0] as
-                    | NodeForm["forwardMode"]
-                    | undefined;
+                  <Select
+                    label="转发模式"
+                    selectedKeys={[form.forwardMode]}
+                    variant="bordered"
+                    onSelectionChange={(keys) => {
+                      const selected = Array.from(keys)[0] as
+                        | NodeForm["forwardMode"]
+                        | undefined;
 
-                  setForm((prev) => ({
-                    ...prev,
-                    forwardMode: selected || "agent",
-                  }));
-                }}
-              >
-                <SelectItem key="agent" textValue="agent">
-                  agent 模式
-                </SelectItem>
-                <SelectItem key="nftables" textValue="nftables">
-                  nftables 模式
-                </SelectItem>
-              </Select>
+                      setForm((prev) => ({
+                        ...prev,
+                        forwardMode: selected || "agent",
+                      }));
+                    }}
+                  >
+                    <SelectItem key="agent" textValue="agent">
+                      agent 模式
+                    </SelectItem>
+                    <SelectItem key="nftables" textValue="nftables">
+                      nftables 模式
+                    </SelectItem>
+                  </Select>
+                </>
+              )}
 
               {form.forwardMode === "nftables" ? (
                 <Alert

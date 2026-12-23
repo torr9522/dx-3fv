@@ -1472,6 +1472,9 @@ func (h *Handler) businessHealthTargetsForNode(nodeID int64) ([]businessHealthTa
 // transition was accepted. It records one failed sample for dependent lines;
 // the normal scheduler confirms timeout on the second failed sample.
 func (h *Handler) onNodeOffline(nodeID int64) {
+	if h.isLandingNode(nodeID) {
+		return // Landing agent offline must never mark forwarding businesses faulty.
+	}
 	targets, err := h.businessHealthTargetsForNode(nodeID)
 	if err != nil {
 		log.Printf("node offline health propagation failed node_id=%d err=%v", nodeID, err)

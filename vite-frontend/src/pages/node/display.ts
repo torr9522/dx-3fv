@@ -55,12 +55,14 @@ export const getRemoteSyncErrorMessage = (syncError: string): string => {
 
 export const getNodeRoleMeta = (
   role?: string,
-): { label: string; color: "primary" | "secondary" | "default" } => {
+): { label: string; color: "primary" | "secondary" | "success" | "default" } => {
   switch ((role || "").trim().toLowerCase()) {
     case "entry":
       return { label: "前置入口", color: "primary" };
     case "ix":
       return { label: "IX中转", color: "secondary" };
+    case "landing":
+      return { label: "落地", color: "success" };
     default:
       return { label: "未设置", color: "default" };
   }

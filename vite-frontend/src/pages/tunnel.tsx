@@ -591,7 +591,7 @@ export default function TunnelPage() {
       const nodesRes = await getNodeList();
 
       if (nodesRes.code === 0) {
-        setNodes(nodesRes.data || []);
+        setNodes((nodesRes.data || []).filter((n: any) => n.role !== "landing"));
       }
     } catch {}
   }, []);

@@ -240,7 +240,7 @@ export default function SingleForwardPage() {
       );
       setNodes(
         (nodeResult.data || []).filter(
-          (node) => node.forwardMode !== "nftables",
+          (node) => node.forwardMode !== "nftables" && node.role !== "landing",
         ),
       );
       setGroups(groupResult.data || []);

@@ -11,10 +11,16 @@ import (
 )
 
 const (
-	NodeRoleUnset = ""
-	NodeRoleEntry = "entry"
-	NodeRoleIX    = "ix"
+	NodeRoleUnset   = ""
+	NodeRoleEntry   = "entry"
+	NodeRoleIX      = "ix"
+	NodeRoleLanding = "landing"
 )
+
+// IsLandingNodeRole returns true when the node role is landing (probe/speedtest-only).
+func IsLandingNodeRole(role string) bool {
+	return strings.EqualFold(strings.TrimSpace(role), NodeRoleLanding)
+}
 
 // NormalizeNodeRole validates and normalizes node role values.
 func NormalizeNodeRole(raw string) (string, error) {
@@ -25,8 +31,10 @@ func NormalizeNodeRole(raw string) (string, error) {
 		return NodeRoleEntry, nil
 	case "ix", "relay", "transit":
 		return NodeRoleIX, nil
+	case "landing", "exit", "egress", "probe":
+		return NodeRoleLanding, nil
 	default:
-		return "", fmt.Errorf("无效的节点角色：%s（仅支持 前置入口 / IX中转 / 未设置）", strings.TrimSpace(raw))
+		return "", fmt.Errorf("无效的节点角色：%s（仅支持 前置入口 / IX中转 / 落地 / 未设置）", strings.TrimSpace(raw))
 	}
 }
 
@@ -37,6 +45,8 @@ func NodeRoleLabelChinese(role string) string {
 		return "前置入口"
 	case NodeRoleIX:
 		return "IX中转"
+	case NodeRoleLanding:
+		return "落地"
 	default:
 		return "未设置"
 	}
@@ -101,6 +111,13 @@ func (r *Repository) CheckNodeRoleChangeConflicts(nodeID int64, targetRole strin
 		return err
 	}
 
+	var currentNode model.Node
+	if err := r.db.Select("id, role").Where("id = ?", nodeID).First(&currentNode).Error; err == nil {
+		if IsLandingNodeRole(currentNode.Role) && normTarget != NodeRoleLanding {
+			return errors.New("落地角色主机禁止通过常规编辑切换为转发节点；如需变更用途，请先卸载落地探针并删除主机后重新添加")
+		}
+	}
+
 	var singleGroups, directForwards, tunnelEntries, ixPathEntries int64
 	_ = r.db.Model(&model.ForwardPageGroup{}).Where("kind = ? AND entry_node_id = ?", ForwardPageGroupSingle, nodeID).Count(&singleGroups).Error
 	_ = r.db.Raw(`SELECT COUNT(*) FROM forward_port fp INNER JOIN forward f ON f.id = fp.forward_id WHERE fp.node_id = ? AND f.tunnel_id = 0`, nodeID).Scan(&directForwards).Error
@@ -141,6 +158,26 @@ func (r *Repository) CheckNodeRoleChangeConflicts(nodeID int64, targetRole strin
 			parts = append(parts, fmt.Sprintf("IX NAT 端口池 %d 个", natPools))
 		}
 		return fmt.Errorf("无法修改节点角色：该节点当前作为 IX 中转被以下资源引用（%s），请先解除关联后再修改", strings.Join(parts, "、"))
+	}
+
+	if normTarget == NodeRoleLanding {
+		var activeLeases, anyPools, anyForwards int64
+		_ = r.db.Model(&model.IXPortLease{}).Where("node_id = ? AND state = ?", nodeID, "active").Count(&activeLeases).Error
+		_ = r.db.Model(&model.IXPortPool{}).Where("node_id = ?", nodeID).Count(&anyPools).Error
+		_ = r.db.Model(&model.ForwardPort{}).Where("node_id = ?", nodeID).Count(&anyForwards).Error
+		if activeLeases > 0 || anyPools > 0 || anyForwards > 0 {
+			parts := make([]string, 0, 3)
+			if anyForwards > 0 {
+				parts = append(parts, fmt.Sprintf("转发端口 %d 个", anyForwards))
+			}
+			if anyPools > 0 {
+				parts = append(parts, fmt.Sprintf("业务端口池 %d 个", anyPools))
+			}
+			if activeLeases > 0 {
+				parts = append(parts, fmt.Sprintf("活跃端口租约 %d 条", activeLeases))
+			}
+			return fmt.Errorf("无法切换为落地角色：该节点仍存在转发业务依赖（%s），请先清理关联资源", strings.Join(parts, "、"))
+		}
 	}
 
 	return nil

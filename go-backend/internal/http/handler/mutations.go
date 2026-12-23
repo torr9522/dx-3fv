@@ -399,15 +399,38 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UnixMilli()
 	inx := h.repo.NextIndex("node")
+	requestedCreateRole := ""
+	if rawRole, hasRole := req["role"]; hasRole {
+		normRole, rErr := repo.NormalizeNodeRole(asString(rawRole))
+		if rErr != nil {
+			response.WriteJSON(w, response.ErrDefault(rErr.Error()))
+			return
+		}
+		requestedCreateRole = normRole
+	}
 	forwardMode := defaultNodeForwardMode(asString(req["forwardMode"]))
+	if repo.IsLandingNodeRole(requestedCreateRole) {
+		forwardMode = "agent"
+	}
 	status := 0
 	if forwardMode == "nftables" {
 		status = 1
 	}
-	nodePortSpec := strings.TrimSpace(defaultString(asString(req["port"]), "1000-65535"))
-	if err := repo.ValidatePortRangeSpec(nodePortSpec); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
+	var nodePortSpec string
+	if repo.IsLandingNodeRole(requestedCreateRole) {
+		nodePortSpec = strings.TrimSpace(asString(req["port"]))
+		if nodePortSpec != "" {
+			if err := repo.ValidatePortRangeSpec(nodePortSpec); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
+	} else {
+		nodePortSpec = strings.TrimSpace(defaultString(asString(req["port"]), "1000-65535"))
+		if err := repo.ValidatePortRangeSpec(nodePortSpec); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 	}
 	if err := h.repo.CreateNode(
 		name,
@@ -448,17 +471,13 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if rawRole, hasRole := req["role"]; hasRole {
-		normRole, err := repo.NormalizeNodeRole(asString(rawRole))
-		if err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-		if err := h.repo.UpdateNodeRole(nodeID, normRole, now); err != nil {
+	if requestedCreateRole != "" {
+		if err := h.repo.UpdateNodeRole(nodeID, requestedCreateRole, now); err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return
 		}
 	}
+	h.setCachedNodeRole(nodeID, requestedCreateRole)
 	if rawForbid, hasForbid := req["forbidBusinessTls"]; hasForbid {
 		if err := h.setNodeForbidBusinessTLS(nodeID, asBool(rawForbid, false), now); err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -540,19 +559,12 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	usesNftablesRuntime := forwardMode == "nftables" || defaultNodeForwardMode(currentForwardMode) == "nftables"
-	if currentStatus == 1 && !usesNftablesRuntime && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
-		if err := h.applyNodeProtocolChange(id, newHTTP, newTLS, newSocks); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-	}
-
 	var requestedRole string
 	var existingRole string
 	if existingModel, err := h.repo.GetNodeByID(id); err == nil && existingModel != nil {
 		existingRole = existingModel.Role
 	}
+	effectiveRole := existingRole
 	_, hasRoleUpdate := req["role"]
 	if hasRoleUpdate {
 		normRole, err := repo.NormalizeNodeRole(asString(req["role"]))
@@ -561,6 +573,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		requestedRole = normRole
+		effectiveRole = normRole
 		if requestedRole != existingRole {
 			if err := h.repo.CheckNodeRoleChangeConflicts(id, requestedRole); err != nil {
 				response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -568,21 +581,46 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
-	portFallback := strings.TrimSpace(currentNode.PortRange)
-	if portFallback == "" {
-		portFallback = "1000-65535"
+	if repo.IsLandingNodeRole(effectiveRole) {
+		forwardMode = "agent"
 	}
-	newPortSpec := portFallback
-	if rawPort, hasPort := req["port"]; hasPort {
-		rawStr := strings.TrimSpace(asString(rawPort))
-		if rawStr != "" {
-			newPortSpec = rawStr
+
+	usesNftablesRuntime := forwardMode == "nftables" || defaultNodeForwardMode(currentForwardMode) == "nftables"
+	if !repo.IsLandingNodeRole(effectiveRole) && currentStatus == 1 && !usesNftablesRuntime && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
+		if err := h.applyNodeProtocolChange(id, newHTTP, newTLS, newSocks); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
 		}
 	}
-	if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
+
+	var newPortSpec string
+	if repo.IsLandingNodeRole(effectiveRole) {
+		newPortSpec = strings.TrimSpace(currentNode.PortRange)
+		if rawPort, hasPort := req["port"]; hasPort {
+			newPortSpec = strings.TrimSpace(asString(rawPort))
+		}
+		if newPortSpec != "" {
+			if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
+	} else {
+		portFallback := strings.TrimSpace(currentNode.PortRange)
+		if portFallback == "" {
+			portFallback = "1000-65535"
+		}
+		newPortSpec = portFallback
+		if rawPort, hasPort := req["port"]; hasPort {
+			rawStr := strings.TrimSpace(asString(rawPort))
+			if rawStr != "" {
+				newPortSpec = rawStr
+			}
+		}
+		if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 	}
 	now := time.Now().UnixMilli()
 	if err := h.repo.UpdateNode(id,
@@ -613,6 +651,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	h.setCachedNodeRole(id, effectiveRole)
 	if err := h.persistNodeSSHConfig(id, req, forwardMode, now, true); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -768,6 +807,7 @@ func (h *Handler) nodeDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	h.clearCachedNodeState(id)
 	_ = h.setNodeForbidBusinessTLS(id, false, time.Now().UnixMilli())
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -2608,6 +2648,10 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault("前置入口不能为空"))
 			return
 		}
+		if err := h.validateNodeRoleForSlot(entryNodeID, repo.NodeRoleEntry); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 		node, nodeErr := h.getNodeRecord(entryNodeID)
 		if nodeErr != nil || node == nil {
 			response.WriteJSON(w, response.ErrDefault("前置入口不存在"))
@@ -2832,6 +2876,10 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		entryNodeID := asInt64(req["entryNodeId"], 0)
 		if entryNodeID <= 0 && len(oldPorts) > 0 {
 			entryNodeID = oldPorts[0].NodeID
+		}
+		if err := h.validateNodeRoleForSlot(entryNodeID, repo.NodeRoleEntry); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
 		}
 		node, nodeErr := h.getNodeRecord(entryNodeID)
 		if nodeErr != nil || node == nil {

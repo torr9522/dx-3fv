@@ -1909,7 +1909,7 @@ export default function ForwardPage() {
         }
 
         if (nodesRes.status === "fulfilled" && nodesRes.value.code === 0) {
-          setNodes((nodesRes.value.data || []) as Node[]);
+          setNodes(((nodesRes.value.data || []) as Node[]).filter((n: any) => n.role !== "landing"));
         }
 
         if (speedLimitsRes.code === 0) {

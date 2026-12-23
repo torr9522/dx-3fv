@@ -31,6 +31,15 @@ func (h *Handler) validateNodeRoleForSlot(nodeID int64, expectedRole string) err
 		return fmt.Errorf("节点不存在")
 	}
 	actual := strings.ToLower(strings.TrimSpace(node.Role))
+	if actual == repo.NodeRoleLanding {
+		slotLabel := "转发节点"
+		if expectedRole == repo.NodeRoleEntry {
+			slotLabel = "前置入口"
+		} else if expectedRole == repo.NodeRoleIX {
+			slotLabel = "IX 中转节点"
+		}
+		return fmt.Errorf("节点「%s」当前角色为落地（仅用于状态监控与原生测速），禁止作为%s使用", node.Name, slotLabel)
+	}
 	switch expectedRole {
 	case repo.NodeRoleEntry:
 		if actual == repo.NodeRoleIX {

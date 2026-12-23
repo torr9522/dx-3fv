@@ -89,6 +89,15 @@ type Handler struct {
 	businessHealthCursor     int
 	businessHealthAsyncCh    chan businessHealthAsyncReq
 	businessConfigVersions   sync.Map
+	latestMetricsMu sync.RWMutex
+	latestMetrics   map[int64]cachedNodeMetric
+	nodeRoleMu      sync.RWMutex
+	nodeRoleCache   map[int64]string
+}
+
+type cachedNodeMetric struct {
+	metrics.SystemInfo
+	UpdatedAt int64 `json:"updatedAt"`
 }
 
 const monitorTunnelQualityEnabledConfigKey = "monitor_tunnel_quality_enabled"
@@ -151,6 +160,8 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
 		bestExit:                 newBestExitManager(),
+		latestMetrics:            make(map[int64]cachedNodeMetric),
+		nodeRoleCache:            make(map[int64]string),
 	}
 	h.healthCheck = health.NewChecker(repo, h.wsServer)
 	h.qualityProber = newTunnelQualityProber(h)
@@ -176,7 +187,10 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 			NetInSpeed:       info.NetInSpeed,
 			NetOutSpeed:      info.NetOutSpeed,
 		}
-		h.metrics.RecordNodeMetric(nodeID, metricInfo)
+		h.recordLatestNodeMetric(nodeID, metricInfo)
+		if !h.isLandingNode(nodeID) {
+			h.metrics.RecordNodeMetric(nodeID, metricInfo)
+		}
 	})
 	h.wsServer.SetUserAuthStateLookup(h.GetUserAuthState)
 	return h
@@ -188,6 +202,80 @@ func (h *Handler) WebSocketHandler() http.Handler {
 
 func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 	return h.repo.GetUserAuthState(userID)
+}
+
+func (h *Handler) setCachedNodeRole(nodeID int64, role string) {
+	if h == nil || nodeID <= 0 {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(role))
+	h.nodeRoleMu.Lock()
+	if h.nodeRoleCache == nil {
+		h.nodeRoleCache = make(map[int64]string)
+	}
+	h.nodeRoleCache[nodeID] = norm
+	h.nodeRoleMu.Unlock()
+	if h.wsServer != nil {
+		h.wsServer.SetNodeRole(nodeID, norm)
+	}
+}
+
+func (h *Handler) clearCachedNodeState(nodeID int64) {
+	if h == nil || nodeID <= 0 {
+		return
+	}
+	h.nodeRoleMu.Lock()
+	delete(h.nodeRoleCache, nodeID)
+	h.nodeRoleMu.Unlock()
+	h.latestMetricsMu.Lock()
+	delete(h.latestMetrics, nodeID)
+	h.latestMetricsMu.Unlock()
+}
+
+func (h *Handler) isLandingNode(nodeID int64) bool {
+	if h == nil || nodeID <= 0 {
+		return false
+	}
+	h.nodeRoleMu.RLock()
+	role, ok := h.nodeRoleCache[nodeID]
+	h.nodeRoleMu.RUnlock()
+	if ok {
+		return repo.IsLandingNodeRole(role)
+	}
+	if h.repo == nil {
+		return false
+	}
+	node, err := h.repo.GetNodeByID(nodeID)
+	if err != nil || node == nil {
+		return false
+	}
+	h.setCachedNodeRole(nodeID, node.Role)
+	return repo.IsLandingNodeRole(node.Role)
+}
+
+func (h *Handler) recordLatestNodeMetric(nodeID int64, info metrics.SystemInfo) {
+	if h == nil || nodeID <= 0 {
+		return
+	}
+	h.latestMetricsMu.Lock()
+	if h.latestMetrics == nil {
+		h.latestMetrics = make(map[int64]cachedNodeMetric)
+	}
+	h.latestMetrics[nodeID] = cachedNodeMetric{
+		SystemInfo: info,
+		UpdatedAt:  time.Now().UnixMilli(),
+	}
+	h.latestMetricsMu.Unlock()
+}
+
+func (h *Handler) getLatestNodeMetric(nodeID int64) (cachedNodeMetric, bool) {
+	if h == nil || nodeID <= 0 {
+		return cachedNodeMetric{}, false
+	}
+	h.latestMetricsMu.RLock()
+	cm, ok := h.latestMetrics[nodeID]
+	h.latestMetricsMu.RUnlock()
+	return cm, ok
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -605,6 +693,9 @@ func (h *Handler) nodeList(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		nid := asInt64(item["id"], 0)
 		item["speedtestBusy"] = h.isNodeBusyInSpeedtest(nid)
+		if cm, ok := h.getLatestNodeMetric(nid); ok {
+			item["latestMetric"] = cm
+		}
 	}
 	response.WriteJSON(w, response.OK(items))
 }

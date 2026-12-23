@@ -251,7 +251,11 @@ func (r *Repository) ConfigureNodeSpeedtestPort(nodeID int64, mode string, reque
 					candidates = append(candidates, item.PublicPort)
 				}
 			} else {
-				allowed := parsePortRangeSpec(current.Port)
+				spec := strings.TrimSpace(current.Port)
+				if spec == "" && IsLandingNodeRole(current.Role) {
+					spec = "10001-65535"
+				}
+				allowed := parsePortRangeSpec(spec)
 				for _, p := range allowed {
 					if p < AutoEntryPortMin || p > AutoEntryPortMax || used[p] || sshPorts[p] {
 						continue

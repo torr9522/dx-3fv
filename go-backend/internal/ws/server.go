@@ -49,10 +49,21 @@ type nodeSession struct {
 	nodeID      int64
 	generation  int64
 	secret      string
+	role        string
 	conn        *connWrap
 	crypto      *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
 	lastTouchMs atomic.Int64
 	lastRecvMs  atomic.Int64
+}
+
+// IsLandingNodeCommandAllowed defines the strict command allowlist for landing (probe/speedtest-only) nodes.
+func IsLandingNodeCommandAllowed(cmdType string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmdType)) {
+	case "speedtestlisten", "speedtestrun", "speedteststop", "portprobe", "upgradeagent", "rollbackagent", "ping", "heartbeat":
+		return true
+	default:
+		return false
+	}
 }
 
 type adminSession struct {
@@ -114,8 +125,10 @@ type Server struct {
 	monitors        map[*monitorSession]struct{}
 	nodes           map[int64]*nodeSession
 	byConn          map[*websocket.Conn]*nodeSession
-	pending         map[string]pendingRequest
-	requestSeq      atomic.Uint64
+	pending            map[string]pendingRequest
+	requestSeq         atomic.Uint64
+	landingBlockedCmds atomic.Int64
+	landingAllowedCmds atomic.Int64
 }
 
 type SystemInfo struct {
@@ -360,7 +373,14 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	if strings.TrimSpace(secret) != "" {
 		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
-	ns := &nodeSession{nodeID: nodeID, generation: generation, secret: secret, conn: cw, crypto: nodeCrypto}
+	nodeRole := ""
+	if s.repo != nil {
+		if nRec, nErr := s.repo.GetNodeByID(nodeID); nErr == nil && nRec != nil {
+			nodeRole = strings.ToLower(strings.TrimSpace(nRec.Role))
+		}
+	}
+	ns := &nodeSession{nodeID: nodeID, generation: generation, role:        nodeRole,
+		secret: secret, conn: cw, crypto: nodeCrypto}
 	nowInitMs := time.Now().UnixMilli()
 	ns.lastTouchMs.Store(nowInitMs)
 	ns.lastRecvMs.Store(nowInitMs)
@@ -575,9 +595,25 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 
 	s.mu.RLock()
 	ns, ok := s.nodes[nodeID]
+	nodeRole := ""
+	if ns != nil {
+		nodeRole = ns.role
+	}
 	s.mu.RUnlock()
 	if !ok || ns == nil || ns.conn == nil || ns.conn.conn == nil {
 		return CommandResult{}, errors.New("节点不在线")
+	}
+	if nodeRole == "" && s.repo != nil {
+		if nRec, nErr := s.repo.GetNodeByID(nodeID); nErr == nil && nRec != nil {
+			nodeRole = strings.ToLower(strings.TrimSpace(nRec.Role))
+		}
+	}
+	if repo.IsLandingNodeRole(nodeRole) {
+		if !IsLandingNodeCommandAllowed(cmdType) {
+			s.landingBlockedCmds.Add(1)
+			return CommandResult{}, fmt.Errorf("落地角色主机仅允许监控与原生测速，已拦截业务/控制命令：%s", cmdType)
+		}
+		s.landingAllowedCmds.Add(1)
 	}
 
 	requestID := fmt.Sprintf("%d_%d_%d", nodeID, time.Now().UnixNano(), s.requestSeq.Add(1))
@@ -827,13 +863,47 @@ func (s *Server) broadcastStatus(nodeID int64, status int) {
 	s.broadcastToRealtime(raw, true)
 }
 
+func (s *Server) SetNodeRole(nodeID int64, role string) {
+	if s == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if ns, ok := s.nodes[nodeID]; ok && ns != nil {
+		ns.role = strings.ToLower(strings.TrimSpace(role))
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) LandingCommandCounters() (allowed int64, blocked int64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.landingAllowedCmds.Load(), s.landingBlockedCmds.Load()
+}
+
+func (s *Server) hasRealtimeSubscribers() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	has := len(s.admins) > 0 || len(s.monitors) > 0
+	s.mu.RUnlock()
+	return has
+}
+
 func (s *Server) broadcastInfo(nodeID int64, data string) {
+	if !s.hasRealtimeSubscribers() {
+		return
+	}
 	payload := broadcastMessage{ID: nodeID, Type: "info", Data: data}
 	raw, _ := json.Marshal(payload)
 	s.broadcastToRealtime(raw, false)
 }
 
 func (s *Server) broadcastTyped(nodeID int64, msgType string, data string) {
+	if !s.hasRealtimeSubscribers() {
+		return
+	}
 	payload := broadcastMessage{ID: nodeID, Type: msgType, Data: data}
 	raw, _ := json.Marshal(payload)
 	critical := msgType == "status" || msgType == "upgrade_progress"

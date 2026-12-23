@@ -1,4 +1,4 @@
-export type NodeRole = "" | "entry" | "ix";
+export type NodeRole = "" | "entry" | "ix" | "landing";
 
 export interface NodeApiItem {
   id: number;

@@ -331,13 +331,13 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 			return err
 		}
 		var existing model.Node
-		if err := tx.Select("id, port").Where("id = ?", id).First(&existing).Error; err != nil {
+		if err := tx.Select("id, port, role").Where("id = ?", id).First(&existing).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errors.New("节点不存在")
 			}
 			return err
 		}
-		if newPort != "" && newPort != strings.TrimSpace(existing.Port) {
+		if !IsLandingNodeRole(existing.Role) && newPort != "" && newPort != strings.TrimSpace(existing.Port) {
 			if err := r.CheckNodePortRangeShrinkConflictsTx(tx, id, newPort); err != nil {
 				return err
 			}

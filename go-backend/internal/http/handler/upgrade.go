@@ -421,6 +421,9 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	if h == nil || h.repo == nil || h.wsServer == nil {
 		return
 	}
+	if h.isLandingNode(nodeID) {
+		return // Landing nodes are monitor/speedtest-only and never receive forwarding syncs.
+	}
 	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.Status != 1) {
 		return // The next connection will resume any pending reconciliation.
 	}
