@@ -291,6 +291,8 @@ func StartLandingWebSocketReporter(serverURL, secret, version string, metricInte
 		metricIntervalSec = 15
 	}
 	r := NewWebSocketReporter(serverURL, secret)
+	r.addr = serverURL
+	r.secret = secret
 	r.version = version
 	r.landingMode = true
 	r.pingInterval = time.Duration(metricIntervalSec) * time.Second
