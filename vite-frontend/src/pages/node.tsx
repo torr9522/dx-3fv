@@ -2231,7 +2231,7 @@ export default function NodePage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-1 min-w-[165px]">
+                      <div className="flex flex-col gap-1 min-w-[130px] 2xl:min-w-[165px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`shrink-0 w-2 h-2 rounded-full ${
@@ -2283,7 +2283,7 @@ export default function NodePage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[165px]">
+                      <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[130px] 2xl:min-w-[165px]">
                         <div className="flex items-center gap-1.5">
                           <span className="text-foreground font-medium">
                             {isRemoteNode
@@ -2313,7 +2313,7 @@ export default function NodePage() {
                     </TableCell>
                     <TableCell>
                       {!isRemoteNode && node.connectionStatus === "online" && sys ? (
-                        <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[210px]">
+                        <div className="flex flex-col gap-0.5 text-xs font-mono min-w-[175px] 2xl:min-w-[210px]">
                           <div className="flex items-center gap-2 text-default-700 dark:text-default-300 flex-wrap">
                             <span>CPU {Number(sys.cpuUsage ?? 0).toFixed(1)}%</span>
                             <span>内存 {Number(sys.memoryUsage ?? 0).toFixed(1)}%</span>
@@ -2345,11 +2345,11 @@ export default function NodePage() {
                     </TableCell>
                     <TableCell>
                       {!isRemoteNode ? (
-                        <div className="flex flex-col gap-1 min-w-[130px]">
+                        <div className="flex flex-col gap-1 min-w-[110px] 2xl:min-w-[130px]">
                           {(() => {
                             const meta = getNodeVersionStatusMeta(node.version);
                             return (
-                              <Chip className="shrink-0 whitespace-nowrap h-5 text-[11px]" color={meta.color} size="sm" variant="flat">
+                              <Chip className="shrink-0 whitespace-nowrap max-w-[155px] 2xl:max-w-[220px] truncate h-5 text-[11px]" color={meta.color} size="sm" title={meta.label} variant="flat">
                                 {meta.label}
                               </Chip>
                             );
@@ -2375,7 +2375,7 @@ export default function NodePage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <div className="flex flex-wrap items-center gap-1 min-w-[240px]">
+                      <div className="flex flex-wrap items-center gap-1 min-w-[156px] 2xl:min-w-[235px]">
                         {!isRemoteNode && (
                           <Button
                             className="h-6 px-2 min-w-0 text-xs"
