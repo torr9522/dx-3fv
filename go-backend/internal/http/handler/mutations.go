@@ -404,13 +404,18 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 	if forwardMode == "nftables" {
 		status = 1
 	}
+	nodePortSpec := strings.TrimSpace(defaultString(asString(req["port"]), "1000-65535"))
+	if err := repo.ValidatePortRangeSpec(nodePortSpec); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if err := h.repo.CreateNode(
 		name,
 		randomToken(16),
 		serverIP,
 		nullableText(asString(req["serverIpV4"])),
 		nullableText(asString(req["serverIpV6"])),
-		defaultString(asString(req["port"]), "1000-65535"),
+		nodePortSpec,
 		nullableText(asString(req["interfaceName"])),
 		nullableText(""),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
@@ -564,13 +569,28 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	portFallback := strings.TrimSpace(currentNode.PortRange)
+	if portFallback == "" {
+		portFallback = "1000-65535"
+	}
+	newPortSpec := portFallback
+	if rawPort, hasPort := req["port"]; hasPort {
+		rawStr := strings.TrimSpace(asString(rawPort))
+		if rawStr != "" {
+			newPortSpec = rawStr
+		}
+	}
+	if err := repo.ValidatePortRangeSpec(newPortSpec); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	now := time.Now().UnixMilli()
 	if err := h.repo.UpdateNode(id,
 		asString(req["name"]),
 		serverIP,
 		nullableText(asString(req["serverIpV4"])),
 		nullableText(asString(req["serverIpV6"])),
-		defaultString(asString(req["port"]), "1000-65535"),
+		newPortSpec,
 		nullableText(asString(req["interfaceName"])),
 		nullableText(asString(req["extraIPs"])),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
@@ -6275,12 +6295,11 @@ func validateLocalNodePort(node *nodeRecord, port int) error {
 	if portRange == "" {
 		return nil
 	}
-	minPort, maxPort := parsePortRangeMinMax(portRange)
-	if minPort <= 0 || maxPort <= 0 {
+	if len(repo.ParsePortRangeSegments(portRange)) == 0 {
 		return nil
 	}
-	if port < minPort || port > maxPort {
-		return fmt.Errorf("端口 %d 超出节点 %s 允许范围 %d-%d", port, node.Name, minPort, maxPort)
+	if !repo.IsPortInRangeSpec(portRange, port) {
+		return repo.PortOutOfNodeRangeError(node.Name, port, portRange)
 	}
 	return nil
 }

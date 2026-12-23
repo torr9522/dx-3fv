@@ -77,6 +77,11 @@ import {
 } from "@/pages/multiport-collapse";
 import { isValidIPv4OnlyLandingHost } from "@/pages/forward/landing-target";
 import { getNodePublicEntryAddress } from "@/utils/entry-address";
+import {
+  formatEntryPortHint,
+  isPortAllowedInSpec,
+  summarizePortRangeSpec,
+} from "@/utils/port-range";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import {
   getBusinessStatusDisplay,
@@ -87,6 +92,7 @@ interface NodeOption {
   id: number;
   name: string;
   role?: string;
+  port?: string;
   serverIp?: string;
   serverIpV4?: string;
 }
@@ -425,6 +431,26 @@ export default function MultiportPage() {
       toast.error("前置入口端口必须留空或填写 1-65535");
 
       return;
+    }
+    if (routeForm.entryPort.trim()) {
+      const parsedEntryPort = Number(routeForm.entryPort);
+      if (parsedEntryPort === 22) {
+        toast.error("端口 22 为 SSH 保留端口，不可分配");
+
+        return;
+      }
+      const routePath = paths.find((p) => p.id === routeForm.pathProfileId);
+      const entryNode = routePath ? nodeById.get(routePath.entryNodeId) : undefined;
+      if (
+        entryNode?.port &&
+        !isPortAllowedInSpec(entryNode.port, parsedEntryPort)
+      ) {
+        toast.error(
+          `入口端口 ${parsedEntryPort} 超出当前主机（${entryNode.name}）允许范围（${summarizePortRangeSpec(entryNode.port)}）`,
+        );
+
+        return;
+      }
     }
     if (!validOptionalPort(routeForm.ixPort)) {
       toast.error("IX 中间端口必须留空或填写 1-65535");
@@ -1136,11 +1162,19 @@ export default function MultiportPage() {
             />
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Input
-                description={
-                  routeForm.id
-                    ? "保留原值不迁移；清空后随机分配 10000-65535 可用端口，并排除保留/已占用端口（含 SSH 22）"
-                    : "留空随机分配 10000-65535 可用端口，并排除保留/已占用端口（含 SSH 22）"
-                }
+                description={(() => {
+                  const activePath = paths.find(
+                    (p) => p.id === routeForm.pathProfileId,
+                  );
+                  const activeEntryNode = activePath
+                    ? nodeById.get(activePath.entryNodeId)
+                    : undefined;
+                  return formatEntryPortHint(
+                    activeEntryNode?.port,
+                    activeEntryNode?.name,
+                    Boolean(routeForm.id),
+                  );
+                })()}
                 label="前置入口端口"
                 type="number"
                 value={routeForm.entryPort}

@@ -73,6 +73,11 @@ import {
   getNodePublicEntryAddress,
   normalizePublicEntryAddress,
 } from "@/utils/entry-address";
+import {
+  formatEntryPortHint,
+  isPortAllowedInSpec,
+  summarizePortRangeSpec,
+} from "@/utils/port-range";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -290,6 +295,13 @@ export default function SingleForwardPage() {
     setModalOpen(true);
   };
 
+  const selectedEntryNode = useMemo(
+    () => nodes.find((node) => node.id === form.entryNodeId) || null,
+    [nodes, form.entryNodeId],
+  );
+  const selectedEntryNodePort =
+    typeof selectedEntryNode?.port === "string" ? selectedEntryNode.port : "";
+
   const validate = () => {
     const next: Record<string, string> = {};
 
@@ -298,8 +310,17 @@ export default function SingleForwardPage() {
     }
     if (!form.groupId) next.groupId = "请选择业务分组";
     if (!form.entryNodeId) next.entryNodeId = "请选择前置入口";
-    if (form.inPort !== null && (form.inPort < 1 || form.inPort > 65535)) {
-      next.inPort = "入口端口必须为 1-65535";
+    if (form.inPort !== null) {
+      if (!Number.isInteger(form.inPort) || form.inPort < 1 || form.inPort > 65535) {
+        next.inPort = "入口端口必须为 1-65535";
+      } else if (form.inPort === 22) {
+        next.inPort = "端口 22 为 SSH 保留端口，不可分配";
+      } else if (
+        selectedEntryNodePort &&
+        !isPortAllowedInSpec(selectedEntryNodePort, form.inPort)
+      ) {
+        next.inPort = `入口端口 ${form.inPort} 超出当前主机（${selectedEntryNode?.name || "入口主机"}）允许范围（${summarizePortRangeSpec(selectedEntryNodePort)}）`;
+      }
     }
     const parsedLimit = parseTrafficLimitGbInput(form.trafficLimitGb);
     if (parsedLimit.error) {
@@ -807,7 +828,11 @@ export default function SingleForwardPage() {
               }
             />
             <Input
-              description="留空随机分配 10000-65535 可用端口；手动填写可使用节点范围内的其他空闲端口"
+              description={formatEntryPortHint(
+                selectedEntryNodePort,
+                selectedEntryNode?.name,
+                Boolean(form.id),
+              )}
               errorMessage={errors.inPort}
               isInvalid={Boolean(errors.inPort)}
               label="前置入口端口"

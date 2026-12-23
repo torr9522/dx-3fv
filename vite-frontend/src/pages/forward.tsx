@@ -56,6 +56,11 @@ import {
   parseTrafficLimitGbInput,
   trafficLimitBytesToGbInput,
 } from "@/utils/traffic-limit";
+import {
+  formatEntryPortHint,
+  isPortAllowedInSpec,
+  summarizePortRangeSpec,
+} from "@/utils/port-range";
 import { getBusinessStatusDisplay } from "@/utils/status-display";
 import { useBusinessHealth } from "@/hooks/use-business-health";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
@@ -202,6 +207,7 @@ interface Tunnel {
 interface Node {
   id: number;
   name?: string;
+  port?: string;
   serverIp?: string;
   serverIpV4?: string;
   serverIpV6?: string;
@@ -1322,6 +1328,19 @@ export default function ForwardPage() {
     return (currentTunnel?.inNodeId?.length || 0) > 1;
   }, [allTunnels, form.tunnelId]);
 
+  const currentTunnelEntryNodes = useMemo(() => {
+    if (!form.tunnelId) {
+      return [] as Node[];
+    }
+    const currentTunnel = allTunnels.find(
+      (tunnel) => tunnel.id === form.tunnelId,
+    );
+    const ids = (currentTunnel?.inNodeId || []).map((item) => item.nodeId);
+    if (ids.length === 0) return [] as Node[];
+    const map = new Map(nodes.map((node) => [node.id, node]));
+    return ids.map((id) => map.get(id)).filter((n): n is Node => Boolean(n));
+  }, [allTunnels, form.tunnelId, nodes]);
+
   const currentTunnelPortRange = useMemo(() => {
     if (!form.tunnelId) {
       return null;
@@ -1331,6 +1350,28 @@ export default function ForwardPage() {
       (tunnel) => tunnel.id === form.tunnelId,
     );
 
+    if (currentTunnelEntryNodes.length === 1 && currentTunnelEntryNodes[0]?.port) {
+      return {
+        spec: currentTunnelEntryNodes[0].port,
+        nodeName: currentTunnelEntryNodes[0].name,
+      };
+    }
+    if (currentTunnelEntryNodes.length > 1) {
+      const specs = currentTunnelEntryNodes
+        .map((n) => (n.port ? `${n.name || "主机"}:${n.port}` : ""))
+        .filter(Boolean);
+      if (specs.length > 0) {
+        return {
+          spec: currentTunnelEntryNodes[0]?.port || "",
+          nodeName: specs.join(" / "),
+          multiSpecs: currentTunnelEntryNodes.map((n) => ({
+            name: n.name || "主机",
+            spec: n.port || "",
+          })),
+        };
+      }
+    }
+
     if (
       currentTunnel?.portRangeMin &&
       currentTunnel?.portRangeMax &&
@@ -1338,13 +1379,13 @@ export default function ForwardPage() {
       currentTunnel.portRangeMax > 0
     ) {
       return {
-        min: currentTunnel.portRangeMin,
-        max: currentTunnel.portRangeMax,
+        spec: `${currentTunnel.portRangeMin}-${currentTunnel.portRangeMax}`,
+        nodeName: currentTunnel.name,
       };
     }
 
     return null;
-  }, [allTunnels, form.tunnelId]);
+  }, [allTunnels, form.tunnelId, currentTunnelEntryNodes]);
 
   useEffect(() => {
     return () => {
@@ -1958,17 +1999,23 @@ export default function ForwardPage() {
       newErrors.groupId = "请选择路径分组";
     }
 
-    if (
-      form.inPort !== null &&
-      form.inPort !== undefined &&
-      form.inPort > 0 &&
-      currentTunnelPortRange
-    ) {
-      if (
-        form.inPort < currentTunnelPortRange.min ||
-        form.inPort > currentTunnelPortRange.max
+    if (form.inPort !== null && form.inPort !== undefined) {
+      if (!Number.isInteger(form.inPort) || form.inPort < 1 || form.inPort > 65535) {
+        newErrors.inPort = "入口端口必须为 1-65535";
+      } else if (form.inPort === 22) {
+        newErrors.inPort = "端口 22 为 SSH 保留端口，不可分配";
+      } else if (currentTunnelPortRange?.multiSpecs) {
+        const failed = currentTunnelPortRange.multiSpecs.find(
+          (item) => item.spec && !isPortAllowedInSpec(item.spec, form.inPort!),
+        );
+        if (failed) {
+          newErrors.inPort = `入口端口 ${form.inPort} 超出主机（${failed.name}）允许范围（${summarizePortRangeSpec(failed.spec)}）`;
+        }
+      } else if (
+        currentTunnelPortRange?.spec &&
+        !isPortAllowedInSpec(currentTunnelPortRange.spec, form.inPort)
       ) {
-        newErrors.inPort = `端口 ${currentTunnelPortRange.min}-${currentTunnelPortRange.max} 超出允许范围`;
+        newErrors.inPort = `入口端口 ${form.inPort} 超出当前主机（${currentTunnelPortRange.nodeName || "入口主机"}）允许范围（${summarizePortRangeSpec(currentTunnelPortRange.spec)}）`;
       }
     }
 
@@ -4459,11 +4506,11 @@ export default function ForwardPage() {
                     }
                   />
                   <Input
-                    description={
-                      currentTunnelPortRange
-                        ? `留空随机分配 10000-65535 可用端口；手动范围: ${currentTunnelPortRange.min}-${currentTunnelPortRange.max}`
-                        : "留空随机分配 10000-65535 可用端口；手动端口按节点范围校验"
-                    }
+                    description={formatEntryPortHint(
+                      currentTunnelPortRange?.spec,
+                      currentTunnelPortRange?.nodeName,
+                      Boolean(form.id),
+                    )}
                     errorMessage={errors.inPort}
                     isInvalid={!!errors.inPort}
                     label="前置入口端口"

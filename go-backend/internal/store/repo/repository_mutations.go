@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -327,9 +325,25 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 	if strings.TrimSpace(forwardMode) != "" {
 		updates["forward_mode"] = defaultNodeForwardMode(forwardMode)
 	}
-	return r.db.Model(&model.Node{}).
-		Where("id = ?", id).
-		Updates(updates).Error
+	newPort := strings.TrimSpace(stringFromInterface(port))
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockPortAllocationTx(tx); err != nil {
+			return err
+		}
+		var existing model.Node
+		if err := tx.Select("id, port").Where("id = ?", id).First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("节点不存在")
+			}
+			return err
+		}
+		if newPort != "" && newPort != strings.TrimSpace(existing.Port) {
+			if err := r.CheckNodePortRangeShrinkConflictsTx(tx, id, newPort); err != nil {
+				return err
+			}
+		}
+		return tx.Model(&model.Node{}).Where("id = ?", id).Updates(updates).Error
+	})
 }
 
 func defaultNodeForwardMode(mode string) string {
@@ -1645,47 +1659,7 @@ func stringFromInterface(v interface{}) string {
 }
 
 func parsePortRangeSpec(input string) []int {
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return nil
-	}
-	set := make(map[int]struct{})
-	parts := strings.Split(input, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			r := strings.SplitN(part, "-", 2)
-			if len(r) != 2 {
-				continue
-			}
-			start, err1 := strconv.Atoi(strings.TrimSpace(r[0]))
-			end, err2 := strconv.Atoi(strings.TrimSpace(r[1]))
-			if err1 != nil || err2 != nil || start <= 0 || end <= 0 {
-				continue
-			}
-			if end < start {
-				start, end = end, start
-			}
-			for p := start; p <= end; p++ {
-				set[p] = struct{}{}
-			}
-			continue
-		}
-		p, err := strconv.Atoi(part)
-		if err != nil || p <= 0 {
-			continue
-		}
-		set[p] = struct{}{}
-	}
-	out := make([]int, 0, len(set))
-	for p := range set {
-		out = append(out, p)
-	}
-	sort.Ints(out)
-	return out
+	return ExpandPortRangeSegments(ParsePortRangeSegments(input))
 }
 
 func (r *Repository) AddUserToGroups(userID int64, groupIDs []int64, now int64) error {

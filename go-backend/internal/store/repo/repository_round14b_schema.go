@@ -218,16 +218,8 @@ func (r *Repository) ConfigureNodeSpeedtestPort(nodeID int64, mode string, reque
 				}
 				return nil
 			}
-			allowed := parsePortRangeSpec(current.Port)
-			inRange := false
-			for _, c := range allowed {
-				if c == p {
-					inRange = true
-					break
-				}
-			}
-			if !inRange {
-				return fmt.Errorf("端口 %d 不在该主机允许的端口范围内 (%s)", p, current.Port)
+			if strings.TrimSpace(current.Port) != "" && !IsPortInRangeSpec(current.Port, p) {
+				return fmt.Errorf("端口 %d 不在该主机允许的端口范围内 (%s)", p, strings.TrimSpace(current.Port))
 			}
 			if used[p] {
 				return fmt.Errorf("端口 %d 已被现有业务、租约或外部进程占用", p)

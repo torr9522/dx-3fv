@@ -106,6 +106,9 @@ func connectAdditionalIXTestNode(t *testing.T, agent *cleanupAgent, nodeID int64
 func setupIXRouteControlPlane(t *testing.T) (*cleanupAgent, *model.IXPathProfile) {
 	t.Helper()
 	agent := newCleanupAgent(t)
+	if err := agent.h.repo.DB().Model(&model.Node{}).Where("id = ?", 1).Update("port", "1000-65535").Error; err != nil {
+		t.Fatal(err)
+	}
 	connectAdditionalIXTestNode(t, agent, 2, "ix-route-node-two")
 	entryPool := &model.IXPortPool{NodeID: 1, Name: "gz2", Kind: "full", RangeStart: 1, RangeEnd: 65535, NextPort: 24000, Status: 1}
 	if err := agent.h.repo.CreateIXPortPool(entryPool); err != nil {

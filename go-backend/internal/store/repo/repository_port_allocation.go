@@ -168,8 +168,24 @@ func (r *Repository) CheckForwardPortAvailabilityTx(tx *gorm.DB, nodeID int64, p
 	if nodeID <= 0 || port <= 0 {
 		return nil
 	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("入口端口 %d 无效，必须为 1-65535 的整数", port)
+	}
 	if port == 22 {
 		return errors.New("端口 22 为 SSH 保留端口，不可分配")
+	}
+	var node model.Node
+	errNode := tx.Select("id, name, port, is_remote, speedtest_port").Where("id = ?", nodeID).First(&node).Error
+	if errNode != nil && !errors.Is(errNode, gorm.ErrRecordNotFound) {
+		return errNode
+	}
+	if errNode == nil {
+		if node.IsRemote != 1 && strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, port) {
+			return PortOutOfNodeRangeError(node.Name, port, node.Port)
+		}
+		if node.SpeedtestPort > 0 && node.SpeedtestPort == port {
+			return fmt.Errorf("端口 %d 已被该主机设为测速专用端口", port)
+		}
 	}
 	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, 0)
 	if err != nil {
@@ -282,6 +298,9 @@ func (r *Repository) selectForwardPortTx(tx *gorm.DB, ids []int64, requested int
 			if requested == 22 {
 				return 0, errors.New("端口 22 为 SSH 保留端口，不可分配")
 			}
+			if node.IsRemote != 1 && strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, requested) {
+				return 0, PortOutOfNodeRangeError(node.Name, requested, node.Port)
+			}
 			if !available[requested] {
 				if availErr := r.CheckForwardPortAvailabilityTx(tx, id, requested, excludeForwardID); availErr != nil {
 					return 0, availErr
@@ -373,20 +392,8 @@ func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64
 		}
 		return err
 	}
-	if strings.TrimSpace(node.Port) != "" {
-		allowed := parsePortRangeSpec(node.Port)
-		if len(allowed) > 0 {
-			inRange := false
-			for _, p := range allowed {
-				if p == port {
-					inRange = true
-					break
-				}
-			}
-			if !inRange {
-				return fmt.Errorf("端口 %d 超出节点 %s 允许的端口范围（%s）", port, strings.TrimSpace(node.Name), strings.TrimSpace(node.Port))
-			}
-		}
+	if strings.TrimSpace(node.Port) != "" && !IsPortInRangeSpec(node.Port, port) {
+		return PortOutOfNodeRangeError(node.Name, port, node.Port)
 	}
 	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, excludeTunnelID)
 	if err != nil {

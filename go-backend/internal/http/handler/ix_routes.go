@@ -185,10 +185,24 @@ func (h *Handler) ixRouteCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, err.Error()))
 		return
 	}
+	if request.EntryPort < 0 || request.EntryPort > 65535 {
+		response.WriteJSON(w, response.Err(500, "前置入口端口必须为 1-65535 的整数"))
+		return
+	}
+	if request.IXPort < 0 || request.IXPort > 65535 {
+		response.WriteJSON(w, response.Err(500, "IX 中间端口必须为 1-65535 的整数"))
+		return
+	}
 	profile, err := h.repo.ValidateIXPathProfileForRoute(request.PathProfileID, protocols)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if request.EntryPort > 0 {
+		if err := h.repo.ValidateNodeAllowedEntryPort(profile.EntryNodeID, request.EntryPort); err != nil {
+			response.WriteJSON(w, response.Err(-2, "前置入口端口分配失败: "+err.Error()))
+			return
+		}
 	}
 	request.LandingHost = strings.Trim(strings.TrimSpace(request.LandingHost), "[]")
 	if request.LandingHost == "" || strings.ContainsAny(request.LandingHost, "/?#") {
@@ -607,6 +621,12 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil || profile == nil {
 		response.WriteJSON(w, response.Err(-2, "前置入口到 IX 路径不存在"))
 		return
+	}
+	if request.EntryPort > 0 && request.EntryPort != current.EntryPort {
+		if err := h.repo.ValidateNodeAllowedEntryPort(profile.EntryNodeID, request.EntryPort); err != nil {
+			response.WriteJSON(w, response.Err(-2, "前置入口端口迁移失败: "+err.Error()))
+			return
+		}
 	}
 	if h.wsServer != nil {
 		if !h.wsServer.IsNodeOnline(profile.EntryNodeID) {
