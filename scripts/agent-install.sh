@@ -139,7 +139,18 @@ fi
 cfg_tmp="${WORK_DIR}/config.json"
 (
   umask 077
-  printf '{"addr":"%s","secret":"%s","http":0,"tls":0,"socks":0,"version":"%s"}\n' "$clean_addr" "$SECRET" "$VERSION" >"$cfg_tmp"
+  AGENT_MODE="${AGENT_MODE:-normal}"
+  case "$AGENT_MODE" in
+    normal|"")
+      printf '{"addr":"%s","secret":"%s","http":0,"tls":0,"socks":0,"mode":"normal","version":"%s"}\n' "$clean_addr" "$SECRET" "$VERSION" >"$cfg_tmp"
+      ;;
+    landing)
+      printf '{"addr":"%s","secret":"%s","http":0,"tls":0,"socks":0,"mode":"landing","metric_interval_sec":%s,"version":"%s"}\n' "$clean_addr" "$SECRET" "${METRIC_INTERVAL_SEC:-15}" "$VERSION" >"$cfg_tmp"
+      ;;
+    *)
+      fail "无效的 AGENT_MODE=${AGENT_MODE}（仅支持 normal 或 landing）"
+      ;;
+  esac
 )
 
 if [[ "$INSTANCE" == "dx-3fv-agent" ]]; then

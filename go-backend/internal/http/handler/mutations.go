@@ -880,6 +880,10 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("节点不存在"))
 		return
 	}
+	modeEnv := ""
+	if nodeRec, nErr := h.repo.GetNodeByID(req.ID); nErr == nil && nodeRec != nil && repo.IsLandingNodeRole(nodeRec.Role) {
+		modeEnv = "AGENT_MODE=landing "
+	}
 	panelAddr, err := h.repo.GetViteConfigValue("ip")
 	if err != nil && err != sql.ErrNoRows {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -896,11 +900,11 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 
 	var cmd string
 	if enabled {
-		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=true PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
-			proxyURL, githubRepo, version, proxyURL, version, processServerAddress(panelAddr), secret)
+		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && %sPROXY_ENABLED=true PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
+			proxyURL, githubRepo, version, modeEnv, proxyURL, version, processServerAddress(panelAddr), secret)
 	} else {
-		cmd = fmt.Sprintf("curl -L https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false VERSION=%s ./install.sh -a %s -s %s",
-			githubRepo, version, version, processServerAddress(panelAddr), secret)
+		cmd = fmt.Sprintf("curl -L https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && %sPROXY_ENABLED=false VERSION=%s ./install.sh -a %s -s %s",
+			githubRepo, version, modeEnv, version, processServerAddress(panelAddr), secret)
 	}
 	response.WriteJSON(w, response.OK(cmd))
 }

@@ -38,6 +38,7 @@ var (
 	trace        bool
 	apiAddr      string
 	metricsAddr  string
+	runModeFlag  string
 )
 
 func init() {
@@ -96,16 +97,16 @@ func init() {
 	flag.BoolVar(&trace, "DD", false, "trace mode")
 	flag.StringVar(&apiAddr, "api", "", "api service address")
 	flag.StringVar(&metricsAddr, "metrics", "", "metrics service address")
-	flag.Parse()
+	flag.StringVar(&runModeFlag, "mode", "", "agent run mode: normal|landing")
+}
 
-	if printVersion {
+func main() {
+	flag.Parse()
+	if f := flag.Lookup("V"); f != nil && f.Value.String() == "true" {
 		fmt.Fprintf(os.Stdout, "gost %s (%s %s/%s)\n",
 			version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		os.Exit(0)
 	}
-}
-
-func main() {
 	// 加载配置文件
 	config, err := LoadConfig("config.json")
 	if err != nil {
@@ -114,21 +115,44 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("✅ 配置加载成功 - addr: %s\n", config.Addr)
-
-	// 设置运行时配置持久化路径
-	socket.SetConfigPersistPath("gost.json")
-	// 启用持久化将在 program.Start() 后开启，避免启动加载阶段触发冗余写入
+	// 支持 CLI -mode 或环境变量 DX3FV_AGENT_MODE 覆盖，非法值严格失败退出，绝不静默启动完整转发模式
+	modeOverride := strings.TrimSpace(runModeFlag)
+	if modeOverride == "" {
+		modeOverride = strings.TrimSpace(os.Getenv("DX3FV_AGENT_MODE"))
+	}
+	if modeOverride != "" {
+		norm, mErr := NormalizeAgentMode(modeOverride)
+		if mErr != nil {
+			fmt.Printf("❌ 运行模式校验失败: %v\n", mErr)
+			os.Exit(1)
+		}
+		config.Mode = norm
+	}
+	landingMode := config.Mode == AgentModeLanding
+	fmt.Printf("✅ 配置加载成功 - addr: %s, mode: %s\n", config.Addr, config.Mode)
 
 	log := xlogger.NewLogger()
 	logger.SetDefault(log)
 
 	distro := socket.DetectDistro()
 	fullVersion := fmt.Sprintf("%s (%s/%s)", version, distro, runtime.GOARCH)
-	service.SetHTTPReportURL(config.Addr, config.Secret)
+
+	if !landingMode {
+		// 仅 normal 转发模式初始化运行时配置持久化与 HTTP 业务流量/配置上报
+		socket.SetConfigPersistPath("gost.json")
+		service.SetHTTPReportURL(config.Addr, config.Secret)
+	}
 
 	p := &program{
+		landingMode: landingMode,
 		startReporter: func() reporter {
+			if landingMode {
+				intervalSec := config.MetricIntervalSec
+				if intervalSec <= 0 {
+					intervalSec = 15
+				}
+				return socket.StartLandingWebSocketReporter(config.Addr, config.Secret, fullVersion, intervalSec)
+			}
 			return socket.StartWebSocketReporterWithConfig(config.Addr, config.Secret, config.Http, config.Tls, config.Socks, fullVersion)
 		},
 	}

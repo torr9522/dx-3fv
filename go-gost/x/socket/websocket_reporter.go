@@ -206,6 +206,7 @@ type WebSocketReporter struct {
 	tls               int
 	socks             int
 	preferredWSScheme string
+	landingMode       bool
 	conn              *websocket.Conn
 	curBackoff        time.Duration // 当前重连退避间隔
 	pingInterval      time.Duration
@@ -284,8 +285,39 @@ func (w *WebSocketReporter) releaseTCPPingSlot() {
 	}
 }
 
+// StartLandingWebSocketReporter starts the reporter in lightweight landing probe mode.
+func StartLandingWebSocketReporter(serverURL, secret, version string, metricIntervalSec int) *WebSocketReporter {
+	if metricIntervalSec <= 0 {
+		metricIntervalSec = 15
+	}
+	r := NewWebSocketReporter(serverURL, secret)
+	r.version = version
+	r.landingMode = true
+	r.pingInterval = time.Duration(metricIntervalSec) * time.Second
+	r.Start()
+	return r
+}
+
+// IsLandingAgentCommandAllowed defines the strict local command allowlist when Agent runs in landing mode.
+func IsLandingAgentCommandAllowed(cmdType string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmdType)) {
+	case "speedtestlisten", "speedtestrun", "speedteststop", "portprobe", "upgradeagent", "rollbackagent", "ping", "heartbeat":
+		return true
+	default:
+		return false
+	}
+}
+
 // Start 启动WebSocket报告器
 func (w *WebSocketReporter) Start() {
+	if w.landingMode {
+		w.workers.Add(1)
+		go func() {
+			defer w.workers.Done()
+			w.run()
+		}()
+		return
+	}
 	w.workers.Add(2)
 	go func() {
 		defer w.workers.Done()
@@ -398,6 +430,11 @@ func (w *WebSocketReporter) connect() error {
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
 
+	if w.landingMode {
+		for i := range candidates {
+			candidates[i] += "&mode=landing"
+		}
+	}
 	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates)
 	if err != nil {
 		return err
@@ -727,7 +764,10 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	memoryInfo := getMemoryInfo()
 	diskInfo := getDiskInfo()
 	loadInfo := getLoadInfo()
-	connInfo := getConnectionInfo()
+	var connInfo ConnectionInfo
+	if !w.landingMode {
+		connInfo = getConnectionInfo()
+	}
 
 	now := time.Now().UnixMilli()
 	var netInSpeed, netOutSpeed int64
@@ -947,6 +987,10 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 // registries and configuration, so running them concurrently can corrupt the
 // persisted config or interleave service lifecycle operations.
 func (w *WebSocketReporter) dispatchCommand(cmd CommandMessage) {
+	if w.landingMode && !IsLandingAgentCommandAllowed(cmd.Type) {
+		w.sendCommandFailure(cmd, fmt.Sprintf("当前 Agent 运行在落地轻量模式（landing），已本地禁用转发与探测控制命令: %s", cmd.Type))
+		return
+	}
 	if isMutationCommand(cmd.Type) {
 		w.mutationPending.Add(1)
 		select {
@@ -1030,6 +1074,10 @@ func isMutationCommand(commandType string) bool {
 
 // routeCommand 路由命令到对应的处理函数
 func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
+	if w.landingMode && !IsLandingAgentCommandAllowed(cmd.Type) {
+		w.sendCommandFailure(cmd, fmt.Sprintf("当前 Agent 运行在落地轻量模式（landing），已本地禁用转发与探测控制命令: %s", cmd.Type))
+		return
+	}
 	if isMutationCommand(cmd.Type) {
 		unlock := config.LockMutation()
 		defer unlock()

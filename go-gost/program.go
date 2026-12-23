@@ -33,6 +33,7 @@ type reporter interface {
 }
 
 type program struct {
+	landingMode       bool
 	startReporter     func() reporter
 	reporter          reporter
 	srvApi            service.Service
@@ -45,6 +46,9 @@ type program struct {
 }
 
 func (p *program) Init(env svc.Environment) error {
+	if p.landingMode {
+		return nil
+	}
 	parser.Init(parser.Args{
 		CfgFile:     cfgFile,
 		Services:    services,
@@ -59,6 +63,14 @@ func (p *program) Init(env svc.Environment) error {
 }
 
 func (p *program) Start() (err error) {
+	if p.landingMode {
+		p.stopped = false
+		if p.startReporter != nil {
+			p.reporter = p.startReporter()
+		}
+		logger.Default().Info("dx-3fv-agent started in landing lite mode (GOST forwarding runtime disabled)")
+		return nil
+	}
 	unlock := config.LockMutation()
 	defer unlock()
 	p.stopped = false
@@ -239,6 +251,10 @@ func (p *program) Stop() error {
 
 	if p.reporter != nil {
 		p.reporter.Stop()
+	}
+	if p.landingMode {
+		p.stopped = true
+		return nil
 	}
 	unlock := config.LockMutation()
 	defer unlock()
