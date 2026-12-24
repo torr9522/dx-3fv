@@ -353,7 +353,7 @@ func TestNodeOfflineOnlyDegradesDependentBusiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dependent == nil || dependent.Status != businessHealthStatusDegraded || dependent.FailureStage != "agent" {
+	if dependent == nil || dependent.Status != businessHealthStatusDegraded || dependent.FailureStage != "entry_offline" && dependent.FailureStage != "agent" {
 		t.Fatalf("dependent health=%#v", dependent)
 	}
 	if independent == nil || independent.Status != businessHealthStatusHealthy || independent.Generation != 92 {

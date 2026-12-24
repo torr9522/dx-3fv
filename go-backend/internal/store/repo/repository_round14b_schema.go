@@ -130,6 +130,15 @@ func validateManualSpeedtestPort(tx *gorm.DB, resolved *NodePortResolution, requ
 	if requestedPort < 1024 || requestedPort > 65535 {
 		return errors.New("测速专用端口必须在 1024-65535 之间（不允许占用系统保留端口）")
 	}
+	if resolved.HasAnyNATPool {
+		if rawRes, exists := resolved.AnyResByPub[requestedPort]; exists && rawRes.Excluded {
+			reason := strings.TrimSpace(rawRes.ReservedReason)
+			if reason != "" {
+				return fmt.Errorf("端口 %d 为排除/保留端口 (%s)，不可用于测速", requestedPort, reason)
+			}
+			return fmt.Errorf("端口 %d 为排除/保留端口，不可用于测速", requestedPort)
+		}
+	}
 	if resolved.SSHReserved[requestedPort] {
 		return fmt.Errorf("端口 %d 为 SSH 管理端口，不可用作测速专用端口", requestedPort)
 	}
