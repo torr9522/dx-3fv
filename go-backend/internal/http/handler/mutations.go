@@ -4223,19 +4223,68 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 			return nil, errors.New("出口不能为空")
 		}
 
+		parseOptionalTunnelPort := func(raw interface{}, label string) (int, error) {
+			if raw == nil {
+				return 0, nil
+			}
+			switch v := raw.(type) {
+			case string:
+				trimmed := strings.TrimSpace(v)
+				if trimmed == "" {
+					return 0, nil
+				}
+				parsed, perr := strconv.Atoi(trimmed)
+				if perr != nil || parsed < 0 || parsed > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%s），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, trimmed)
+				}
+				return parsed, nil
+			case float64:
+				if float64(int(v)) != v || v < 0 || v > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%v），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, v)
+				}
+				return int(v), nil
+			case int:
+				if v < 0 || v > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%d），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, v)
+				}
+				return v, nil
+			case int64:
+				if v < 0 || v > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%d），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, v)
+				}
+				return int(v), nil
+			case json.Number:
+				parsed, perr := strconv.Atoi(strings.TrimSpace(v.String()))
+				if perr != nil || parsed < 0 || parsed > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%s），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, v.String())
+				}
+				return parsed, nil
+			default:
+				parsed := asInt(raw, -1)
+				if parsed < 0 || parsed > 65535 {
+					return 0, fmt.Errorf("%s端口无效（%v），必须为 1-65535 之间的整数（留空或 0 表示自动分配）", label, raw)
+				}
+				return parsed, nil
+			}
+		}
+
 		allocated := map[int64]int{}
+		seenNodePort := map[string]bool{}
 		for _, item := range outNodesRaw {
 			nodeID := asInt64(item["nodeId"], 0)
 			if nodeID <= 0 {
 				continue
 			}
 			nodeIDs = append(nodeIDs, nodeID)
-			port := asInt(item["port"], 0)
+			port, pErr := parseOptionalTunnelPort(item["port"], "出口节点")
+			if pErr != nil {
+				return nil, pErr
+			}
 			isRemote, remoteErr := h.repo.IsRemoteNodeTx(tx, nodeID)
 			if remoteErr != nil {
 				return nil, remoteErr
 			}
-			if port <= 0 {
+			if port == 0 {
 				if !isRemote {
 					var err error
 					if excludeTunnelID > 0 {
@@ -4251,6 +4300,13 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 				if err := h.repo.CheckTunnelNodePortAvailabilityTx(tx, nodeID, port, excludeTunnelID); err != nil {
 					return nil, err
 				}
+			}
+			if port > 0 {
+				key := fmt.Sprintf("%d:%d", nodeID, port)
+				if seenNodePort[key] {
+					return nil, fmt.Errorf("同一隧道中节点端口 %d 重复分配", port)
+				}
+				seenNodePort[key] = true
 			}
 			protocol, err := normalizeTunnelTransport(asString(item["protocol"]))
 			if err != nil {
@@ -4277,12 +4333,15 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 					continue
 				}
 				nodeIDs = append(nodeIDs, nodeID)
-				port := asInt(item["port"], 0)
-				if port <= 0 {
-					isRemote, remoteErr := h.repo.IsRemoteNodeTx(tx, nodeID)
-					if remoteErr != nil {
-						return nil, remoteErr
-					}
+				port, pErr := parseOptionalTunnelPort(item["port"], "中继节点")
+				if pErr != nil {
+					return nil, pErr
+				}
+				isRemote, remoteErr := h.repo.IsRemoteNodeTx(tx, nodeID)
+				if remoteErr != nil {
+					return nil, remoteErr
+				}
+				if port == 0 {
 					if !isRemote {
 						var err error
 						if excludeTunnelID > 0 {
@@ -4294,6 +4353,17 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 							return nil, err
 						}
 					}
+				} else if !isRemote {
+					if err := h.repo.CheckTunnelNodePortAvailabilityTx(tx, nodeID, port, excludeTunnelID); err != nil {
+						return nil, err
+					}
+				}
+				if port > 0 {
+					key := fmt.Sprintf("%d:%d", nodeID, port)
+					if seenNodePort[key] {
+						return nil, fmt.Errorf("同一隧道中中继节点端口 %d 重复分配", port)
+					}
+					seenNodePort[key] = true
 				}
 				protocol, err := normalizeTunnelTransport(asString(item["protocol"]))
 				if err != nil {
