@@ -694,7 +694,8 @@ func (h *Handler) syncBusinessFaultIncident(previous, current *model.BusinessHea
 	case businessHealthStatusTimeout:
 		subType, name, entryID, entryName, ixID, ixName, targetSummary := h.resolveBusinessIncidentMetadata(target)
 		reason := localizeProbeError(current.FailureReason)
-		label := formatBusinessFailureLabel(current.FailureStage, entryName, ixName, targetSummary)
+		offNodeName := extractOfflineNodeNameFromHealth(current.DetailsJSON, current.FailureReason)
+		label := formatBusinessFailureLabelWithNode(current.FailureStage, entryName, ixName, targetSummary, offNodeName)
 		_, _ = h.repo.UpsertActiveBusinessFaultIncident(&model.BusinessFaultIncident{
 			BusinessType:  target.businessType,
 			SubType:       subType,
@@ -1486,7 +1487,10 @@ func (h *Handler) onNodeOffline(nodeID int64) {
 			continue
 		}
 		now := time.Now().UnixMilli()
-		observation := failedBusinessObservation("agent", fmt.Errorf("节点 %s Agent 已离线（管理通道断开，转发状态待确认）", h.resolveDisplayNodeName(nodeID)), map[string]interface{}{"nodeId": nodeID, "nodeName": h.resolveDisplayNodeName(nodeID), "state": "offline"})
+		_, _, entryID, _, ixID, _, _ := h.resolveBusinessIncidentMetadata(target)
+		offStage := resolveOfflineFailureStage(entryID, ixID, []int64{nodeID})
+		offName := h.resolveDisplayNodeName(nodeID)
+		observation := failedBusinessObservation(offStage, fmt.Errorf("节点 %s Agent 已离线（管理通道断开，转发状态待确认）", offName), map[string]interface{}{"nodeId": nodeID, "nodeName": offName, "state": "offline"})
 		snapshot, buildErr := buildBusinessHealthSnapshot(previous, target, observation, nextBusinessHealthGeneration(), now)
 		if buildErr == nil {
 			if updated, saveErr := h.repo.SaveBusinessHealthIfNewer(snapshot); saveErr == nil && updated {

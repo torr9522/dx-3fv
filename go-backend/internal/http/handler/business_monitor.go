@@ -100,7 +100,33 @@ type businessMonitorOverviewResponse struct {
 	Items []businessMonitorItem `json:"items"`
 }
 
-func formatBusinessFailureLabel(stage, entryNodeName, ixNodeName, targetAddr string) string {
+func resolveOfflineFailureStage(entryNodeID, ixNodeID int64, offlineNodeIDs []int64) string {
+	if len(offlineNodeIDs) == 0 {
+		return "node_offline"
+	}
+	entryOff := false
+	ixOff := false
+	for _, nid := range offlineNodeIDs {
+		if entryNodeID > 0 && nid == entryNodeID {
+			entryOff = true
+		}
+		if ixNodeID > 0 && nid == ixNodeID {
+			ixOff = true
+		}
+	}
+	switch {
+	case entryOff && ixOff:
+		return "both_offline"
+	case entryOff:
+		return "entry_offline"
+	case ixOff:
+		return "ix_offline"
+	default:
+		return "node_offline"
+	}
+}
+
+func formatBusinessFailureLabelWithNode(stage, entryNodeName, ixNodeName, targetAddr, offlineNodeNames string) string {
 	entry := strings.TrimSpace(entryNodeName)
 	if entry == "" {
 		entry = "前置入口"
@@ -113,10 +139,32 @@ func formatBusinessFailureLabel(stage, entryNodeName, ixNodeName, targetAddr str
 	if target == "" {
 		target = "目标落地"
 	}
+	offNames := strings.TrimSpace(offlineNodeNames)
 	switch strings.ToLower(strings.TrimSpace(stage)) {
-	case "agent", "agent_offline", "offline":
-		return fmt.Sprintf("节点离线（%s）", entry)
+	case "entry_offline":
+		return fmt.Sprintf("前置节点离线（%s）", entry)
+	case "ix_offline":
+		return fmt.Sprintf("IX 节点离线（%s）", ix)
+	case "both_offline":
+		return fmt.Sprintf("前置与 IX 节点离线（%s、%s）", entry, ix)
+	case "node_offline", "agent", "agent_offline", "offline":
+		if offNames != "" {
+			if strings.TrimSpace(ixNodeName) != "" && offNames == strings.TrimSpace(ixNodeName) && offNames != strings.TrimSpace(entryNodeName) {
+				return fmt.Sprintf("IX 节点离线（%s）", offNames)
+			}
+			if strings.TrimSpace(entryNodeName) != "" && offNames == strings.TrimSpace(entryNodeName) {
+				return fmt.Sprintf("前置节点离线（%s）", offNames)
+			}
+			return fmt.Sprintf("节点离线（%s）", offNames)
+		}
+		if strings.TrimSpace(ixNodeName) == "" && strings.TrimSpace(entryNodeName) != "" {
+			return fmt.Sprintf("前置节点离线（%s）", entry)
+		}
+		return "主机管理连接异常，业务连通性待确认"
 	case "runtime":
+		if offNames != "" {
+			return fmt.Sprintf("节点监听/运行时异常（%s）", offNames)
+		}
 		return fmt.Sprintf("节点监听/运行时异常（%s）", entry)
 	case "gz_to_ix":
 		return fmt.Sprintf("%s → %s", entry, ix)
@@ -135,6 +183,10 @@ func formatBusinessFailureLabel(stage, entryNodeName, ixNodeName, targetAddr str
 		}
 		return ""
 	}
+}
+
+func formatBusinessFailureLabel(stage, entryNodeName, ixNodeName, targetAddr string) string {
+	return formatBusinessFailureLabelWithNode(stage, entryNodeName, ixNodeName, targetAddr, "")
 }
 
 func (h *Handler) resolveBusinessIncidentMetadata(target businessHealthTarget) (subType, name string, entryID int64, entryName string, ixID int64, ixName, targetSummary string) {
@@ -475,15 +527,24 @@ func (h *Handler) buildBusinessMonitorOverview(now int64) (*businessMonitorOverv
 			failureReason = ""
 		}
 		failureStage := stored.FailureStage
+		offlineNamesJoined := ""
 		if nodeOffline && enabled {
-			failureStage = "agent"
-			if len(offlineNodeIDs) > 0 {
-				failureReason = fmt.Sprintf("节点 %s 管理通道离线（转发状态待确认）", defaultString(nodeNameByID[offlineNodeIDs[0]], h.resolveDisplayNodeName(offlineNodeIDs[0])))
+			failureStage = resolveOfflineFailureStage(entryNodeID, ixNodeID, offlineNodeIDs)
+			offNames := make([]string, 0, len(offlineNodeIDs))
+			for _, nid := range offlineNodeIDs {
+				offNames = append(offNames, defaultString(nodeNameByID[nid], h.resolveDisplayNodeName(nid)))
+			}
+			offlineNamesJoined = strings.Join(offNames, "、")
+			if offlineNamesJoined != "" {
+				failureReason = fmt.Sprintf("节点 %s 管理通道离线（转发状态待确认）", offlineNamesJoined)
 			}
 		}
 		failureLabel := ""
 		if eff == businessHealthStatusTimeout || eff == businessHealthStatusDegraded || eff == businessHealthStatusOffline {
-			failureLabel = formatBusinessFailureLabel(failureStage, entryNodeName, ixNodeName, fwd.RemoteAddr)
+			if offlineNamesJoined == "" {
+				offlineNamesJoined = extractOfflineNodeNameFromHealth(stored.DetailsJSON, stored.FailureReason)
+			}
+			failureLabel = formatBusinessFailureLabelWithNode(failureStage, entryNodeName, ixNodeName, fwd.RemoteAddr, offlineNamesJoined)
 		}
 
 		item := businessMonitorItem{
@@ -592,15 +653,24 @@ func (h *Handler) buildBusinessMonitorOverview(now int64) (*businessMonitorOverv
 			failureReason = ""
 		}
 		failureStage := stored.FailureStage
+		offlineNamesJoined := ""
 		if nodeOffline && enabled {
-			failureStage = "agent"
-			if len(offlineNodeIDs) > 0 {
-				failureReason = fmt.Sprintf("节点 %s 管理通道离线（转发状态待确认）", defaultString(nodeNameByID[offlineNodeIDs[0]], h.resolveDisplayNodeName(offlineNodeIDs[0])))
+			failureStage = resolveOfflineFailureStage(entryNodeID, ixNodeID, offlineNodeIDs)
+			offNames := make([]string, 0, len(offlineNodeIDs))
+			for _, nid := range offlineNodeIDs {
+				offNames = append(offNames, defaultString(nodeNameByID[nid], h.resolveDisplayNodeName(nid)))
+			}
+			offlineNamesJoined = strings.Join(offNames, "、")
+			if offlineNamesJoined != "" {
+				failureReason = fmt.Sprintf("节点 %s 管理通道离线（转发状态待确认）", offlineNamesJoined)
 			}
 		}
 		failureLabel := ""
 		if eff == businessHealthStatusTimeout || eff == businessHealthStatusDegraded || eff == businessHealthStatusOffline {
-			failureLabel = formatBusinessFailureLabel(failureStage, entryNodeName, ixNodeName, targetAddr)
+			if offlineNamesJoined == "" {
+				offlineNamesJoined = extractOfflineNodeNameFromHealth(stored.DetailsJSON, stored.FailureReason)
+			}
+			failureLabel = formatBusinessFailureLabelWithNode(failureStage, entryNodeName, ixNodeName, targetAddr, offlineNamesJoined)
 		}
 
 		item := businessMonitorItem{
@@ -737,4 +807,26 @@ func (h *Handler) businessMonitorIncidents(w http.ResponseWriter, r *http.Reques
 	}
 	_ = json.Marshal // keep encoding/json ready if needed
 	response.WriteJSON(w, response.OK(items))
+}
+
+func extractOfflineNodeNameFromHealth(detailsJSON, reason string) string {
+	if strings.TrimSpace(detailsJSON) != "" {
+		var details map[string]interface{}
+		if err := json.Unmarshal([]byte(detailsJSON), &details); err == nil {
+			if name := strings.TrimSpace(asString(details["nodeName"])); name != "" {
+				return name
+			}
+		}
+	}
+	// Fallback: parse "节点 <name> Agent 已离线" or "节点 <name> 管理通道离线"
+	r := strings.TrimSpace(reason)
+	if strings.HasPrefix(r, "节点 ") {
+		rest := strings.TrimPrefix(r, "节点 ")
+		for _, sep := range []string{" Agent 已离线", " 管理通道离线", " 入口监听服务未运行"} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				return strings.TrimSpace(rest[:idx])
+			}
+		}
+	}
+	return ""
 }
