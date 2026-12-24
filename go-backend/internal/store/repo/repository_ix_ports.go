@@ -273,9 +273,19 @@ func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, reque
 			if containsIXProtocol(protocols, "udp") && !res.UDPMapped {
 				return nil, fmt.Errorf("指定端口 %d 不支持 UDP 映射", requested)
 			}
+			var nodeST int
+			if err := tx.Model(&model.Node{}).Select("speedtest_port").Where("id = ?", pool.NodeID).Scan(&nodeST).Error; err == nil && nodeST > 0 && (nodeST == res.PublicPort || nodeST == res.InternalPort) {
+				return nil, fmt.Errorf("指定端口 %d 已被当前主机设置为测速专用端口", requested)
+			}
 			occupied, err := r.ixPortAlreadyOwned(tx, pool.NodeID, res.InternalPort, protocols)
 			if err != nil {
 				return nil, err
+			}
+			if !occupied && res.PublicPort > 0 && res.PublicPort != res.InternalPort {
+				occupied, err = r.ixPortAlreadyOwned(tx, pool.NodeID, res.PublicPort, protocols)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if occupied {
 				return nil, fmt.Errorf("指定端口 %d 已被占用", requested)
@@ -300,7 +310,7 @@ func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, reque
 		}
 		available := resources[:0]
 		for i := range resources {
-			if !occupiedSet[resources[i].InternalPort] {
+			if !occupiedSet[resources[i].InternalPort] && !occupiedSet[resources[i].PublicPort] {
 				available = append(available, resources[i])
 			}
 		}
@@ -506,6 +516,14 @@ func (r *Repository) ixOccupiedPortSetTx(tx *gorm.DB, nodeID, poolID int64, prot
 				used[res.PublicPort] = true
 			}
 		}
+	}
+	if sshPorts, sshErr := r.nodeSSHReservedPortsTx(tx, nodeID); sshErr == nil {
+		for sp := range sshPorts {
+			used[sp] = true
+		}
+	}
+	if err := r.expandPortsAcrossNATResourcesTx(tx, nodeID, used); err != nil {
+		return nil, err
 	}
 	return used, nil
 }

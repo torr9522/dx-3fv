@@ -578,43 +578,26 @@ func (r *Repository) pickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int
 		return port, nil
 	}
 
-	var node model.Node
-	err := tx.Select("port").Where("id = ?", nodeID).First(&node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, errors.New("节点不存在")
-	}
+	resolved, err := r.ResolveNodeAllocatablePortsTx(tx, nodeID, NodePortResolveOptions{
+		ExcludeTunnelID:  excludeTunnelID,
+		RequireTCP:       true,
+		RequireSymmetric: true,
+		ForAutoPick:      true,
+	})
 	if err != nil {
 		return 0, err
 	}
-
-	candidates := parsePortRangeSpec(node.Port)
-	if len(candidates) == 0 {
+	if len(resolved.AvailablePorts) == 0 {
+		if resolved.HasAnyNATPool && resolved.NATStatusNotice != "" {
+			return 0, errors.New(resolved.NATStatusNotice)
+		}
 		return 0, errors.New("节点端口已满，无可用端口")
 	}
-
-	used, err := r.usedPortSetTx(tx, nodeID, 0, excludeTunnelID)
+	order, err := randomPortOrder(0, len(resolved.AvailablePorts)-1)
 	if err != nil {
 		return 0, err
 	}
-	var available []int
-	for _, candidate := range candidates {
-		if candidate < AutoEntryPortMin || candidate > AutoEntryPortMax {
-			continue
-		}
-		if used[candidate] {
-			continue
-		}
-		available = append(available, candidate)
-	}
-
-	if len(available) == 0 {
-		return 0, errors.New("节点端口已满，无可用端口")
-	}
-	order, err := randomPortOrder(0, len(available)-1)
-	if err != nil {
-		return 0, err
-	}
-	port := available[order[0]]
+	port := resolved.AvailablePorts[order[0]]
 	allocated[nodeID] = port
 	return port, nil
 }

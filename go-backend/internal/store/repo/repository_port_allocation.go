@@ -151,6 +151,14 @@ func (r *Repository) usedPortSetTx(tx *gorm.DB, nodeID, excludeForwardID, exclud
 	if err := tx.Model(&model.Node{}).Select("speedtest_port").Where("id = ?", nodeID).Scan(&speedtestPort).Error; err == nil && speedtestPort > 0 {
 		used[speedtestPort] = true
 	}
+	if sshPorts, sshErr := r.nodeSSHReservedPortsTx(tx, nodeID); sshErr == nil {
+		for sp := range sshPorts {
+			used[sp] = true
+		}
+	}
+	if err := r.expandPortsAcrossNATResourcesTx(tx, nodeID, used); err != nil {
+		return nil, err
+	}
 	return used, nil
 }
 
@@ -396,21 +404,113 @@ func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64
 		return errors.New("端口 22 为 SSH 保留端口，不可分配")
 	}
 	var node model.Node
-	if err := tx.Select("id, name, port, is_remote").Where("id = ?", nodeID).First(&node).Error; err != nil {
+	if err := tx.Select("id, name, port, role, is_remote, speedtest_port").Where("id = ?", nodeID).First(&node).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("节点不存在")
 		}
 		return err
 	}
-	if node.IsRemote != 1 {
-		spec := strings.TrimSpace(node.Port)
-		if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
-			return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
-		}
-		if !IsPortInRangeSpec(spec, port) {
-			return PortOutOfNodeRangeError(node.Name, port, spec)
+	sshPorts, err := r.nodeSSHReservedPortsTx(tx, nodeID)
+	if err != nil {
+		return err
+	}
+	if sshPorts[port] {
+		return fmt.Errorf("端口 %d 为主机 %s 的 SSH 管理保留端口，不可分配", port, node.Name)
+	}
+
+	// Preserve existing self-port when editing an existing tunnel (historical compatibility):
+	// if this tunnel ALREADY owns `port` on `nodeID`, still allow saving unchanged edits (such as rename)
+	// unless another entity conflicts.
+	isKeepingExistingTunnelPort := false
+	if excludeTunnelID > 0 {
+		var selfCnt int64
+		if err := tx.Model(&model.ChainTunnel{}).
+			Where("tunnel_id = ? AND node_id = ? AND port = ?", excludeTunnelID, nodeID, port).
+			Count(&selfCnt).Error; err == nil && selfCnt > 0 {
+			isKeepingExistingTunnelPort = true
 		}
 	}
+
+	// Explicit speedtest port conflict check (including asymmetric NAT pair) BEFORE generic errors.
+	if node.SpeedtestPort > 0 {
+		if node.SpeedtestPort == port {
+			return fmt.Errorf("端口 %d 已被当前主机（%s）设置为测速专用端口，请选择其他端口", port, node.Name)
+		}
+		var asymPair model.IXPortResource
+		if err := tx.Where("node_id = ? AND ((public_port = ? AND internal_port = ?) OR (public_port = ? AND internal_port = ?))",
+			nodeID, node.SpeedtestPort, port, port, node.SpeedtestPort).First(&asymPair).Error; err == nil {
+			return fmt.Errorf("端口 %d 与当前主机（%s）测速专用端口 %d 共享同一非对称 NAT 映射，不可重复分配", port, node.Name, node.SpeedtestPort)
+		}
+	}
+
+	// Check excluded resources explicitly (covers both NAT-pool nodes and standalone excluded rows).
+	var excludedRes model.IXPortResource
+	if err := tx.Where("node_id = ? AND excluded = ? AND (internal_port = ? OR public_port = ?)", nodeID, true, port, port).
+		First(&excludedRes).Error; err == nil {
+		reason := strings.TrimSpace(excludedRes.ReservedReason)
+		if reason != "" {
+			return fmt.Errorf("端口 %d 已被标记为保留或排除端口（%s）", port, reason)
+		}
+		return fmt.Errorf("端口 %d 已被标记为保留或排除端口", port)
+	}
+
+	// Unified NAT pool governance vs non-NAT node.Port governance
+	if node.IsRemote != 1 && !isKeepingExistingTunnelPort {
+		res, rErr := r.ResolveNodeAllocatablePortsTx(tx, nodeID, NodePortResolveOptions{
+			ExcludeTunnelID:  excludeTunnelID,
+			RequireTCP:       true,
+			RequireSymmetric: true,
+		})
+		if rErr != nil {
+			return rErr
+		}
+		if res.HasAnyNATPool {
+			if len(res.ActiveNATPools) == 0 {
+				return errors.New(res.NATStatusNotice)
+			}
+			// Also check if user entered an internal port of an asymmetric NAT resource
+			var asymInt model.IXPortResource
+			if err := tx.Where("node_id = ? AND internal_port = ? AND public_port <> internal_port", nodeID, port).First(&asymInt).Error; err == nil {
+				return fmt.Errorf("端口 %d 为非对称 NAT 映射的内网端口（公网 %d -> 内网 %d），当前共享隧道仅支持同口 NAT 映射，请使用公网与内网一致的端口", port, asymInt.PublicPort, asymInt.InternalPort)
+			}
+			rawRes, exists := res.AnyResByPub[port]
+			if !exists {
+				if res.DisplayRange != "" {
+					return fmt.Errorf("端口 %d 不在主机 %s 已登记的有效 NAT 端口资源中（允许范围：%s）", port, node.Name, res.DisplayRange)
+				}
+				return fmt.Errorf("端口 %d 不在主机 %s 已登记的有效 NAT 端口资源中", port, node.Name)
+			}
+			if rawRes.Excluded {
+				reason := strings.TrimSpace(rawRes.ReservedReason)
+				if reason != "" {
+					return fmt.Errorf("端口 %d 已被标记为保留或排除端口（%s）", port, reason)
+				}
+				return fmt.Errorf("端口 %d 已被标记为保留或排除端口", port)
+			}
+			if rawRes.VerificationStatus != "verified" {
+				return fmt.Errorf("端口 %d 尚未通过 NAT 映射校验（当前状态：%s），不可分配", port, rawRes.VerificationStatus)
+			}
+			if !rawRes.TCPMapped {
+				return fmt.Errorf("端口 %d 未启用 TCP NAT 映射，不可用于 TCP 共享隧道", port)
+			}
+			if rawRes.PublicPort != rawRes.InternalPort {
+				return fmt.Errorf("端口 %d 为非对称 NAT 映射（公网 %d -> 内网 %d），当前共享隧道仅支持同口 NAT 映射，请改用同口映射端口或多端口业务", port, rawRes.PublicPort, rawRes.InternalPort)
+			}
+			spec := strings.TrimSpace(node.Port)
+			if spec != "" && len(ParsePortRangeSegments(spec)) > 0 && !IsPortInRangeSpec(spec, port) {
+				return PortOutOfNodeRangeError(node.Name, port, spec)
+			}
+		} else {
+			spec := strings.TrimSpace(node.Port)
+			if spec == "" || len(ParsePortRangeSegments(spec)) == 0 {
+				return fmt.Errorf("节点 %s 未配置合法可用端口范围，请先在主机管理中设置端口范围", node.Name)
+			}
+			if !IsPortInRangeSpec(spec, port) {
+				return PortOutOfNodeRangeError(node.Name, port, spec)
+			}
+		}
+	}
+
 	pendingPorts, err := r.PendingTunnelCleanupPortsTx(tx, nodeID, excludeTunnelID)
 	if err != nil {
 		return err
@@ -419,15 +519,6 @@ func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64
 		if reserved == port {
 			return fmt.Errorf("端口 %d 仍在等待旧运行时清理", port)
 		}
-	}
-	var excludedCount int64
-	if err := tx.Model(&model.IXPortResource{}).
-		Where("node_id = ? AND excluded = ? AND (internal_port = ? OR public_port = ?)", nodeID, true, port, port).
-		Count(&excludedCount).Error; err != nil {
-		return err
-	}
-	if excludedCount > 0 {
-		return fmt.Errorf("端口 %d 已被标记为保留或排除端口", port)
 	}
 	chainQuery := tx.Model(&model.ChainTunnel{}).Where("node_id = ? AND port = ?", nodeID, port)
 	if excludeTunnelID > 0 {
@@ -447,6 +538,14 @@ func (r *Repository) CheckTunnelNodePortAvailabilityTx(tx *gorm.DB, nodeID int64
 		return err
 	}
 	if leaseCount > 0 {
+		return fmt.Errorf("端口 %d 已被多端口业务租约占用", port)
+	}
+	// Also check if port matches the public_port of an active asymmetric NAT lease!
+	var asymLeaseCount int64
+	if err := tx.Table("ix_port_lease l").
+		Joins("JOIN ix_port_resource r ON r.id = l.resource_id").
+		Where("l.node_id = ? AND l.state IN ? AND r.public_port = ?", nodeID, []string{"active", "releasing", "pending_release"}, port).
+		Count(&asymLeaseCount).Error; err == nil && asymLeaseCount > 0 {
 		return fmt.Errorf("端口 %d 已被多端口业务租约占用", port)
 	}
 	var fwdCount int64
