@@ -244,6 +244,13 @@ func (r *Repository) AllocateIXPorts(req IXPortAllocationRequest) (*IXPortAlloca
 }
 
 func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, requested, autoMinPort int, randomAuto bool, protocols []string) ([]model.IXPortResource, error) {
+	sshPorts, sshErr := r.nodeSSHReservedPortsTx(tx, pool.NodeID)
+	if sshErr != nil {
+		return nil, sshErr
+	}
+	if requested > 0 && sshPorts[requested] {
+		return nil, fmt.Errorf("指定端口 %d 为主机 SSH 管理保留端口，不可分配", requested)
+	}
 	if pool.Kind == IXPoolKindNAT {
 		if requested > 0 {
 			if requested < pool.RangeStart || requested > pool.RangeEnd {
@@ -272,6 +279,9 @@ func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, reque
 			}
 			if containsIXProtocol(protocols, "udp") && !res.UDPMapped {
 				return nil, fmt.Errorf("指定端口 %d 不支持 UDP 映射", requested)
+			}
+			if sshPorts[res.PublicPort] || sshPorts[res.InternalPort] {
+				return nil, fmt.Errorf("指定端口 %d 为主机 SSH 管理保留端口，不可分配", requested)
 			}
 			var nodeST int
 			if err := tx.Model(&model.Node{}).Select("speedtest_port").Where("id = ?", pool.NodeID).Scan(&nodeST).Error; err == nil && nodeST > 0 && (nodeST == res.PublicPort || nodeST == res.InternalPort) {
@@ -310,7 +320,7 @@ func (r *Repository) ixPortCandidates(tx *gorm.DB, pool *model.IXPortPool, reque
 		}
 		available := resources[:0]
 		for i := range resources {
-			if !occupiedSet[resources[i].InternalPort] && !occupiedSet[resources[i].PublicPort] {
+			if !occupiedSet[resources[i].InternalPort] && !occupiedSet[resources[i].PublicPort] && !sshPorts[resources[i].InternalPort] && !sshPorts[resources[i].PublicPort] {
 				available = append(available, resources[i])
 			}
 		}

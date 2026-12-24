@@ -182,6 +182,11 @@ func (r *Repository) CheckForwardPortAvailabilityTx(tx *gorm.DB, nodeID int64, p
 	if port == 22 {
 		return errors.New("端口 22 为 SSH 保留端口，不可分配")
 	}
+	if sshPorts, sshErr := r.nodeSSHReservedPortsTx(tx, nodeID); sshErr != nil {
+		return sshErr
+	} else if sshPorts[port] {
+		return fmt.Errorf("端口 %d 为主机 SSH 管理保留端口，不可分配", port)
+	}
 	var node model.Node
 	errNode := tx.Select("id, name, port, is_remote, speedtest_port").Where("id = ?", nodeID).First(&node).Error
 	if errNode != nil && !errors.Is(errNode, gorm.ErrRecordNotFound) {
