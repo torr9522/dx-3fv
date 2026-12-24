@@ -4222,6 +4222,28 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 		if len(outNodesRaw) == 0 {
 			return nil, errors.New("出口不能为空")
 		}
+		// Acquire atomic port allocation lock BEFORE reading used/available port sets
+		// so concurrent tunnel creates / speedtest port saves cannot race on the last free port.
+		lockIDs := make([]int64, 0, len(outNodesRaw)+4)
+		for _, item := range outNodesRaw {
+			if nid := asInt64(item["nodeId"], 0); nid > 0 {
+				lockIDs = append(lockIDs, nid)
+			}
+		}
+		if chainRaw, ok := req["chainNodes"].([]interface{}); ok {
+			for _, rawHop := range chainRaw {
+				for _, item := range asMapSlice(rawHop) {
+					if nid := asInt64(item["nodeId"], 0); nid > 0 {
+						lockIDs = append(lockIDs, nid)
+					}
+				}
+			}
+		}
+		if len(lockIDs) > 0 {
+			if err := h.repo.LockPortNodesTx(tx, uniqueInt64s(lockIDs)); err != nil {
+				return nil, err
+			}
+		}
 
 		parseOptionalTunnelPort := func(raw interface{}, label string) (int, error) {
 			if raw == nil {
