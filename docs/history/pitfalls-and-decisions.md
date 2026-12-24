@@ -81,3 +81,7 @@
 43. **业务监控与故障事件必须区分入口离线与 IX 离线 (`DX3FV-R23-08`)**：入口节点与 IX 节点任一方离线都会导致业务中断，但此前默认回落入口节点名称会误导排障方向。必须由真实离线节点决定 `entry_offline` / `ix_offline` / `entry_and_ix_offline` 阶段与展示文案。
 44. **心跳优化宁稳勿躁：淘汰更短 `10s/30s`、保留 `15s/45s` + 按需 3s Singleflight Ping 复核 (`DX3FV-R23-09`)**：5 组 NetNS 实测证明把超时缩短到 `10s/30s` 会在 22s–33s 瞬时公网抖动下触发额外误断线；保留 `15s/45s` 并叠加单调时钟、`WriteControl` 与测速前 3s 有界按需复核，既消除瞬断恢复后误拒，又不引入误断线且 100% 兼容旧版 Agent。
 45. **脱敏生产库用于隔离回放时必须同步改写 `ix_route_runtime.config`**：Round 24 首次 2 小时稳定测试因漏改 `ix_route_runtime.config` 中的历史内网监听 IP 导致每 5 分钟产生 `runtime_sync_failed`；修复脱敏脚本并完整复测 2 小时后实现全程 `0` 错误、`7.4 KB` 总日志。
+
+46. **孤儿 NAT 残留判定必须区分真实映射资源与独立排除行 (`DX3FV-R25-02`)**：若对所有 `ix_port_resource` 一刀切 fail-closed，会误伤独立手工排除端口（`excluded = true`）；准确条件为 `pool_id > 0 AND excluded = false`，既堵住 NAT 池异常缺失后的宽泛回退，又保持独立排除端口与纯公网 IX 兼容。
+47. **共享隧道创建必须在读取占用端口前先升级为 SQLite 写锁 (`DX3FV-R25-03`)**：SQLite WAL 下 `BEGIN DEFERRED` 若先读后写，高并发抢占最后一个离散空闲端口时存在竞态；在 `prepareTunnelCreateState` 内读取前调用 `LockPortNodesTx` 可从事务边界彻底序列化并发申请。
+48. **GitHub Release 资产 `install.sh` 必须严格校验来源于 `scripts/agent-install.sh`**：Panel 一键安装脚本位于 `scripts/install.sh`，而 Agent 下载入口指向 Release 中的 `install.sh`；发版门禁强制比对 `sha256(release/install.sh) == sha256(scripts/agent-install.sh)` 并检查所有 SHA256 严格为 64 位小写十六进制。

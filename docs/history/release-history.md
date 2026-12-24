@@ -51,3 +51,12 @@ Phase 5 独立交付：
 每个正式 Tag 的完整对象、Commit 和 Release 以 Git 与 GitHub 为准；当前产品与安装器
 发布映射集中记录在根目录 `CURRENT_BASELINE.md`。上述条目是阶段摘要，不覆盖相应
 Issue 和 Release Notes 的原始结论。
+
+### `v2.0.4`（2026-12-24，正式维护稳定版）
+
+- **定位**：正式投入生产使用后的首次核心稳定性与端口治理版本；Schema 保持 `21`，`go-gost/` 零改动，支持仅升级 Panel。
+- **主要变更**：
+  - 统一端口资源治理（`DX3FV-R23-01`–`07`、`DX3FV-R25-01`–`03`）：共享隧道自动/手动/编辑/`chainNodes`、多端口与测速专用端口统一遵循 NAT/离散资源池、非对称 NAT 边界、SSH（含自定义端口）与测速端口保护；NAT 池全停用/未核验/耗尽/残留孤儿资源时 fail-closed 不回退宽泛端口范围；`PortProbe` 移出 SQLite 写锁；隧道创建前置获取节点端口事务锁。
+  - 业务监控故障归因修正（`DX3FV-R23-08`）：精确区分前置离线、IX 离线、双端离线与控制通道异常。
+  - Panel 侧 WebSocket 心跳加固（`DX3FV-R23-09`）：维持 `15s/45s`，新增单调时钟、`WriteControl`、分离 `lastRecv`/`lastPong` 与 `<=3s` Singleflight 按需 Ping 复核，兼容既有 `v2.0.1`–`v2.0.3` 混合版本 Agent。
+- **发布说明**：[docs/release/release-notes-v2.0.4.md](../release/release-notes-v2.0.4.md)

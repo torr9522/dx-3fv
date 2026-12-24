@@ -194,7 +194,7 @@ flowchart LR
 
 ---
 
-## 十三、Round 24 内部候选能力：端口资源统一治理、故障归因修正与控制通道加固（未发布）
+## 十三、v2.0.4 新增稳定能力：端口资源统一治理、故障归因修正与控制通道加固
 
 1. **统一端口治理 (`DX3FV-R23-01`–`07`)**：
    - 新增 `go-backend/internal/store/repo/repository_port_governance.go`，统一约束共享隧道自动/手动分配、隧道编辑、`chainNodes`、多端口及测速专用端口。
@@ -206,3 +206,7 @@ flowchart LR
 3. **Panel 侧心跳加固 (`DX3FV-R23-09`)**：
    - 经 5 组隔离 NetNS 对照实验（`A v2.0.3 原版` / `B 仅端口修复` / `C 最小心跳加固` / `D 加固 + 3s 按需 Ping 复核` / `E 10s/30s`），实证淘汰更激进的 `10s/30s`（在 `22s`/`33s` 瞬断下产生额外误断线），合入方案 D（`15s/45s` + 单调时钟 + `WriteControl` + 3s 有界 Singleflight 按需 Ping 复核）。
    - 零修改 `go-gost/`、零变更 Schema `21`，在 `5× v2.0.1 normal + 7× v2.0.3 landing` 混合拓扑 2 小时稳定测试中达成 `0` 错误、`0` 重连、`0` 泄漏、`121/121` TCP 长连接存活与 `65/65` UDP 通过。
+4. **Round 25 发布前加固与实机边界 (`DX3FV-R25-01`–`03`)**：
+   - 补齐单端口与多端口路径的自定义 SSH 端口保护、孤儿 NAT 映射残留 fail-closed 防回退以及共享隧道创建前置 `LockPortNodesTx` 事务锁。
+   - 明确非对称 NAT 支持边界：多端口支持完整非对称转发；共享隧道与测速仅支持同口 NAT 并对双端端口防重。
+   - 在严格断外网隔离 NetNS 中使用真实混合版本二进制（`2× v2.0.1 normal + 3× v2.0.3 normal + 7× v2.0.3 landing`）验证全链路兼容，确认生产仅需升级 Panel、无需重启任何 Agent、Schema 保持 `21`。

@@ -11,11 +11,11 @@
 - **统一端口策略与租约治理**：以每台入口主机自身的 `node.Port` 允许范围为唯一权威边界（支持多段不连续范围），通过共享写锁与端口租约机制防止端口越界、冲突与过早重分配。
 - **原生自有主机 TCP 双向测速**：支持全部 6 类自有受管主机组合（`前置 ↔ IX`、`前置 ↔ 落地`、`IX ↔ 落地`、`前置 ↔ 前置`、`IX ↔ IX`、`落地 ↔ 落地`）按需临时监听测速，不依赖第三方公网节点、不计入业务流量。
 - **独立业务监控与自动巡检**：60 秒轻量化自动 TCP 链路健康探测与手动三段诊断，当前健康状态与 7 天历史故障工单分离（落地主机不参与转发业务巡检）。
-- **原生轻量与保留数据升级**：单机 Go 原生二进制 + SQLite WAL + systemd + Caddy 独立配置，支持停服前安全预检、保留数据原子升级与一键回退；`Panel v2.0.3` 保持与既有 `Agent v2.0.1` / `v2.0.2` 兼容。
+- **原生轻量与保留数据升级**：单机 Go 原生二进制 + SQLite WAL + systemd + Caddy 独立配置，支持停服前安全预检、保留数据原子升级与一键回退；`Panel v2.0.4` 保持与既有 `Agent v2.0.1` / `v2.0.2` / `v2.0.3` 混合版本兼容。
 
 ## 当前正式版本
 
-- **最新正式版**：`v2.0.3`（详见 [CURRENT_BASELINE.md](./CURRENT_BASELINE.md) 与 [docs/release/release-notes-v2.0.3.md](./docs/release/release-notes-v2.0.3.md)）
+- **最新正式版**：`v2.0.4`（详见 [CURRENT_BASELINE.md](./CURRENT_BASELINE.md) 与 [docs/release/release-notes-v2.0.4.md](./docs/release/release-notes-v2.0.4.md)）
 - **支持平台**：Debian 12 `x86_64`（Panel 与 Agent 均提供官方原生正式包及 SHA256 校验）
 
 ## 快速安装（Debian 12）
@@ -26,11 +26,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/dx-3fv/main/scripts
 
 详细交互/无交互安装、国内节点离线安装包部署、`landing` 轻量模式安装及安全卸载说明请查阅：[docs/installation/one-command.md](./docs/installation/one-command.md)。
 
-## 保留数据升级（从 v2.0.1 / v2.0.2 升级至 v2.0.3）
+## 保留数据升级（从 v2.0.1 / v2.0.2 / v2.0.3 升级至 v2.0.4）
 
 ```bash
-tar -xzf dx-3fv-v2.0.3.tar.gz
-cd dx-3fv-v2.0.3
+tar -xzf dx-3fv-v2.0.4.tar.gz
+cd dx-3fv-v2.0.4
 sha256sum -c SHA256SUMS
 sudo ./scripts/upgrade-native.sh "$PWD"
 ```
