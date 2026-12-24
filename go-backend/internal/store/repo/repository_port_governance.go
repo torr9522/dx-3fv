@@ -177,10 +177,16 @@ func (r *Repository) ResolveNodeAllocatablePortsTx(tx *gorm.DB, nodeID int64, op
 	if err := tx.Where("node_id = ? AND kind = ?", nodeID, IXPoolKindNAT).Order("id ASC").Find(&allNATPools).Error; err != nil {
 		return nil, err
 	}
+	var orphanNATResources int64
+	if len(allNATPools) == 0 {
+		if err := tx.Model(&model.IXPortResource{}).Where("node_id = ?", nodeID).Count(&orphanNATResources).Error; err != nil {
+			return nil, err
+		}
+	}
 
 	res := &NodePortResolution{
 		Node:          node,
-		HasAnyNATPool: len(allNATPools) > 0,
+		HasAnyNATPool: len(allNATPools) > 0 || orphanNATResources > 0,
 		SSHReserved:   sshPorts,
 		AllowedSet:    make(map[int]bool),
 		AvailableSet:  make(map[int]bool),
@@ -202,7 +208,11 @@ func (r *Repository) ResolveNodeAllocatablePortsTx(tx *gorm.DB, nodeID int64, op
 
 	if res.HasAnyNATPool {
 		if len(activePoolIDs) == 0 {
-			res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）已配置 NAT 端口池但全部处于停用状态，没有符合条件的可用映射端口", node.Name)
+			if len(allNATPools) == 0 && orphanNATResources > 0 {
+				res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）存在未归属有效端口池的 NAT 映射残留，已阻止回退至通用端口范围，请先核查 IX 端口池配置", node.Name)
+			} else {
+				res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）已配置 NAT 端口池但全部处于停用状态，没有符合条件的可用映射端口", node.Name)
+			}
 			return res, nil
 		}
 		var allResources []model.IXPortResource
