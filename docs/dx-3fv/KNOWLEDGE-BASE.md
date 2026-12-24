@@ -191,3 +191,18 @@ flowchart LR
 3. **测速中心 6 组合与旧版 Agent 兼容**：
    - `handler/speedtest.go:selectSpeedtestDirection` 支持 6 种自有受管主机组合的手动 TCP 双向测速。
    - `Panel v2.0.3` 完全兼容既有 `Agent v2.0.1` / `v2.0.2`；生产仅升级 Panel 时无需升级或重启现有前置/IX Agent。
+
+---
+
+## 十三、Round 24 内部候选能力：端口资源统一治理、故障归因修正与控制通道加固（未发布）
+
+1. **统一端口治理 (`DX3FV-R23-01`–`07`)**：
+   - 新增 `go-backend/internal/store/repo/repository_port_governance.go`，统一约束共享隧道自动/手动分配、隧道编辑、`chainNodes`、多端口及测速专用端口。
+   - 完整覆盖多资源池、低位 NAT 端口（如 `5000-5099`）、离散端口池（精确跳过空洞并准确命中唯一空闲端口，耗尽时清晰报错）、非对称 NAT 双端防重、无 NAT 公网 IX 以及 SSH / 测速端口全链路防冲突。
+   - 彻底移除测速端口配置中持 SQLite 写锁执行 `PortProbe` 的阻塞路径（写锁阻塞由 `1352ms` 降至 `0ms`）。
+   - 前端 `vite-frontend/src/pages/tunnel.tsx` 基于 `portUsage` 展示真实可用映射范围、空闲/已占用/测速/SSH 提示并做前置拦截。
+2. **业务监控故障归因 (`DX3FV-R23-08`)**：
+   - 修正 IX 节点离线时误显示前置节点名称的问题，精确区分「前置节点离线」「IX 节点离线」「前置与 IX 节点离线」及「主机管理连接异常，业务连通性待确认」。
+3. **Panel 侧心跳加固 (`DX3FV-R23-09`)**：
+   - 经 5 组隔离 NetNS 对照实验（`A v2.0.3 原版` / `B 仅端口修复` / `C 最小心跳加固` / `D 加固 + 3s 按需 Ping 复核` / `E 10s/30s`），实证淘汰更激进的 `10s/30s`（在 `22s`/`33s` 瞬断下产生额外误断线），合入方案 D（`15s/45s` + 单调时钟 + `WriteControl` + 3s 有界 Singleflight 按需 Ping 复核）。
+   - 零修改 `go-gost/`、零变更 Schema `21`，在 `5× v2.0.1 normal + 7× v2.0.3 landing` 混合拓扑 2 小时稳定测试中达成 `0` 错误、`0` 重连、`0` 泄漏、`121/121` TCP 长连接存活与 `65/65` UDP 通过。

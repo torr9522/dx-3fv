@@ -150,3 +150,10 @@
 3. 冻结开发前基线（Git Tag/Bundle + 测试环境备份），建立独立功能/修复分支与最小原子提交。
 4. 在授权隔离测试环境完成单测、竞态检查、真实浏览器与真实数据面回归（包含与旧版生产 Agent 的混合版本兼容测试）。
 5. 执行公开内容脱敏扫描与干净目录独立构建验证；每次任务收尾强制清点并回收所有临时后台任务、端口转发与临时凭据。
+
+## 二十二、端口资源统一治理、监控归因与控制通道加固（Round 24 内部候选项）
+
+- **唯一可分配端口解析入口**：`go-backend/internal/store/repo/repository_port_governance.go` 的 `ResolveNodeAllocatablePortsTx` 统一汇总所有活跃 `ix_port_resource`（含多个资源池、离散端口、低位 NAT 端口与非对称 NAT `public_port`/`internal_port` 双端占位）、公网无 NAT 回退范围、SSH 保留端口与 `speedtest_port`。共享隧道自动分配、手动校验、`chainNodes`、编辑与测速端口配置必须全部复用同一入口，禁止各自维护端口集合。
+- **SQLite 写锁外置探测原则**：`ConfigureNodeSpeedtestPort` 必须将跨节点 `PortProbe`（`liveBusyCheck`）放在 SQLite 写事务之外执行，探测通过后再进入短写事务完成原子复核与持久化，避免长达秒级的数据库写锁阻塞。
+- **业务监控故障节点归因**：`business_monitor.go` 与 `business_health.go` 按真实离线节点生成 `entry_offline` / `ix_offline` / `entry_and_ix_offline` 阶段标签，严禁在 IX 节点离线时默认归因给前置节点。
+- **Panel 侧控制通道心跳加固（不改动 Agent）**：`go-backend/internal/ws/server.go` 保持 `15s` Ping / `45s` 超时兼容既有 `v2.0.1` / `v2.0.3` Agent，采用 Go 单调时钟偏移（防止系统校时跳变）、独立 `WriteControl` Ping 发送、分离 `lastRecv` 与 `lastPong` 统计，并在测速等管理动作命中 20s 滞后灰区时触发 `<=3s` 有界 Singleflight 按需 Ping 复核（超时仅保守拒绝当次请求，不强制踢下线）。
