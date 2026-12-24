@@ -287,8 +287,12 @@ func (h *Handler) speedtestStart(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	// Preflight control-channel freshness check (prevent blind blast into stale/zombie WS sessions).
+	// Preflight control-channel freshness check:
+	// If bidirectional Pong age or activity age exceeds threshold, perform a bounded 3s
+	// singleflight Ping confirmation before rejecting, so freshly recovered links or 15s-interval
+	// landing nodes succeed immediately while genuinely stalled links fast-fail cleanly.
 	const maxSpeedtestHeartbeatAge = 20 * time.Second
+	const preflightPingTimeout = 3 * time.Second
 	for _, pair := range []struct {
 		role string
 		node *model.Node
@@ -296,10 +300,18 @@ func (h *Handler) speedtestStart(w http.ResponseWriter, r *http.Request) {
 		{role: "发起端", node: dialNode},
 		{role: "接收端", node: listenNode},
 	} {
-		if age, online := h.wsServer.NodeLastActivityAge(pair.node.ID); online && age > maxSpeedtestHeartbeatAge {
-			msg := fmt.Sprintf("%s「%s」管理通信心跳已滞后 %d 秒，控制通道暂不稳定，请稍候重连后再测", pair.role, pair.node.Name, int(age.Seconds()))
-			response.WriteJSON(w, response.Err(400, msg))
-			return
+		recvAge, online := h.wsServer.NodeLastActivityAge(pair.node.ID)
+		pongAge, _ := h.wsServer.NodeLastPongAge(pair.node.ID)
+		if online && (recvAge > maxSpeedtestHeartbeatAge || pongAge > maxSpeedtestHeartbeatAge) {
+			if err := h.wsServer.ProbeNodeControlLiveness(pair.node.ID, preflightPingTimeout); err != nil {
+				staleSec := int(pongAge.Seconds())
+				if int(recvAge.Seconds()) > staleSec {
+					staleSec = int(recvAge.Seconds())
+				}
+				msg := fmt.Sprintf("%s「%s」管理通信心跳已滞后 %d 秒且实时探测无响应，控制通道暂不稳定，请稍候重连后再测", pair.role, pair.node.Name, staleSec)
+				response.WriteJSON(w, response.Err(400, msg))
+				return
+			}
 		}
 	}
 

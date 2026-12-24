@@ -46,14 +46,102 @@ type outboundBroadcast struct {
 }
 
 type nodeSession struct {
-	nodeID      int64
-	generation  int64
-	secret      string
-	role        string
-	conn        *connWrap
-	crypto      *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
-	lastTouchMs atomic.Int64
-	lastRecvMs  atomic.Int64
+	nodeID             int64
+	generation         int64
+	secret             string
+	role               string
+	conn               *connWrap
+	crypto             *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	connectedAt        time.Time           // monotonic base for lock-free duration tracking
+	closed             chan struct{}
+	lastTouchMs        atomic.Int64
+	lastRecvMs         atomic.Int64        // wall-clock compat mirror
+	lastRecvOffsetNano atomic.Int64
+	lastPongOffsetNano atomic.Int64
+	lastCmdOffsetNano  atomic.Int64
+
+	probeMu       sync.Mutex
+	probeInflight chan error
+	pongWaiters   []chan struct{}
+}
+
+func (ns *nodeSession) monoOffset() int64 {
+	if ns == nil || ns.connectedAt.IsZero() {
+		return 0
+	}
+	d := time.Since(ns.connectedAt).Nanoseconds()
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func (ns *nodeSession) markRecv() {
+	if ns != nil {
+		ns.lastRecvMs.Store(time.Now().UnixMilli())
+		ns.lastRecvOffsetNano.Store(ns.monoOffset())
+	}
+}
+
+func (ns *nodeSession) markPong() {
+	if ns == nil {
+		return
+	}
+	ns.lastRecvMs.Store(time.Now().UnixMilli())
+	off := ns.monoOffset()
+	ns.lastRecvOffsetNano.Store(off)
+	ns.lastPongOffsetNano.Store(off)
+	ns.probeMu.Lock()
+	waiters := ns.pongWaiters
+	ns.pongWaiters = nil
+	ns.probeMu.Unlock()
+	for _, ch := range waiters {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (ns *nodeSession) markCmdOk() {
+	if ns != nil {
+		off := ns.monoOffset()
+		ns.lastRecvOffsetNano.Store(off)
+		ns.lastCmdOffsetNano.Store(off)
+	}
+}
+
+func (ns *nodeSession) recvAge() time.Duration {
+	if ns == nil {
+		return 0
+	}
+	if ns.connectedAt.IsZero() {
+		lastMs := ns.lastRecvMs.Load()
+		if lastMs <= 0 {
+			return 0
+		}
+		age := time.Since(time.UnixMilli(lastMs))
+		if age < 0 {
+			return 0
+		}
+		return age
+	}
+	age := ns.monoOffset() - ns.lastRecvOffsetNano.Load()
+	if age < 0 {
+		return 0
+	}
+	return time.Duration(age)
+}
+
+func (ns *nodeSession) pongAge() time.Duration {
+	if ns == nil || ns.connectedAt.IsZero() {
+		return 0
+	}
+	age := ns.monoOffset() - ns.lastPongOffsetNano.Load()
+	if age < 0 {
+		return 0
+	}
+	return time.Duration(age)
 }
 
 // IsLandingNodeCommandAllowed defines the strict command allowlist for landing (probe/speedtest-only) nodes.
@@ -382,7 +470,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		deadlineErr := conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		s.recordNodeRecvActivity(nodeID, generation)
+		s.recordNodePongActivity(nodeID, generation)
 		s.touchNodeSessionThrottled(nodeID, generation)
 		return deadlineErr
 	})
@@ -402,11 +490,19 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
 
-	ns := &nodeSession{nodeID: nodeID, generation: generation, role:        nodeRole,
-		secret: secret, conn: cw, crypto: nodeCrypto}
+	ns := &nodeSession{
+		nodeID:      nodeID,
+		generation:  generation,
+		role:        nodeRole,
+		secret:      secret,
+		conn:        cw,
+		crypto:      nodeCrypto,
+		connectedAt: time.Now(),
+		closed:      done,
+	}
 	nowInitMs := time.Now().UnixMilli()
 	ns.lastTouchMs.Store(nowInitMs)
-	ns.lastRecvMs.Store(nowInitMs)
+	ns.markPong()
 	s.nodes[nodeID] = ns
 	s.byConn[conn] = ns
 	s.mu.Unlock()
@@ -480,7 +576,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 			}
 			return
 		}
-		ns.lastRecvMs.Store(time.Now().UnixMilli())
+		ns.markRecv()
 		s.touchNodeSessionThrottled(nodeID, generation)
 
 		msg := decryptIfNeeded(payload, ns.crypto, secret)
@@ -757,6 +853,7 @@ func (s *Server) tryResolvePending(nodeID int64, message string) bool {
 		}
 	}
 
+	s.recordNodeCmdActivity(nodeID, p.generation)
 	select {
 	case p.ch <- result:
 	default:
@@ -773,7 +870,31 @@ func (s *Server) recordNodeRecvActivity(nodeID, generation int64) {
 	ns := s.nodes[nodeID]
 	s.mu.RUnlock()
 	if ns != nil && ns.generation == generation {
-		ns.lastRecvMs.Store(time.Now().UnixMilli())
+		ns.markRecv()
+	}
+}
+
+func (s *Server) recordNodePongActivity(nodeID, generation int64) {
+	if s == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns != nil && ns.generation == generation {
+		ns.markPong()
+	}
+}
+
+func (s *Server) recordNodeCmdActivity(nodeID, generation int64) {
+	if s == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns != nil && ns.generation == generation {
+		ns.markCmdOk()
 	}
 }
 
@@ -787,15 +908,91 @@ func (s *Server) NodeLastActivityAge(nodeID int64) (time.Duration, bool) {
 	if ns == nil {
 		return 0, false
 	}
-	lastMs := ns.lastRecvMs.Load()
-	if lastMs <= 0 {
-		return 0, true
+	return ns.recvAge(), true
+}
+
+func (s *Server) NodeLastPongAge(nodeID int64) (time.Duration, bool) {
+	if s == nil || nodeID <= 0 {
+		return 0, false
 	}
-	age := time.Since(time.UnixMilli(lastMs))
-	if age < 0 {
-		age = 0
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns == nil {
+		return 0, false
 	}
-	return age, true
+	return ns.pongAge(), true
+}
+
+// ProbeNodeControlLiveness sends at most ONE concurrent WebSocket Ping control frame
+// (singleflight per node) to confirm bidirectional control-channel liveness without
+// force-closing the connection on a transient timeout.
+func (s *Server) ProbeNodeControlLiveness(nodeID int64, timeout time.Duration) error {
+	if s == nil || nodeID <= 0 {
+		return errors.New("节点不在线")
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	s.mu.RLock()
+	ns := s.nodes[nodeID]
+	s.mu.RUnlock()
+	if ns == nil || ns.conn == nil || ns.conn.conn == nil {
+		return errors.New("节点不在线")
+	}
+
+	ns.probeMu.Lock()
+	if ns.probeInflight != nil {
+		ch := ns.probeInflight
+		ns.probeMu.Unlock()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(timeout):
+			return errors.New("控制通道心跳确认超时")
+		}
+	}
+	inflight := make(chan error, 1)
+	ns.probeInflight = inflight
+	pongCh := make(chan struct{}, 1)
+	ns.pongWaiters = append(ns.pongWaiters, pongCh)
+	ns.probeMu.Unlock()
+
+	var probeErr error
+	if err := writeWSControlPing(ns.conn); err != nil {
+		probeErr = fmt.Errorf("发送控制通道心跳确认失败: %w", err)
+	} else {
+		timer := time.NewTimer(timeout)
+		select {
+		case <-pongCh:
+			probeErr = nil
+		case <-ns.closed:
+			probeErr = errors.New("节点控制通道已断开")
+		case <-timer.C:
+			probeErr = errors.New("控制通道心跳确认超时")
+		}
+		timer.Stop()
+	}
+
+	ns.probeMu.Lock()
+	if ns.probeInflight == inflight {
+		ns.probeInflight = nil
+	}
+	// Remove pongCh if still present
+	if len(ns.pongWaiters) > 0 {
+		filtered := ns.pongWaiters[:0]
+		for _, w := range ns.pongWaiters {
+			if w != pongCh {
+				filtered = append(filtered, w)
+			}
+		}
+		ns.pongWaiters = filtered
+	}
+	ns.probeMu.Unlock()
+
+	inflight <- probeErr
+	close(inflight)
+	return probeErr
 }
 
 func (s *Server) failPendingForNode(nodeID int64, message string) {
@@ -1098,9 +1295,21 @@ func (s *Server) validateMonitorSession(userID int64, claims auth.Claims) bool {
 	return true
 }
 
+func writeWSControlPing(cw *connWrap) error {
+	if cw == nil || cw.conn == nil {
+		return errors.New("websocket connection not initialized")
+	}
+	// Per gorilla/websocket concurrency contract, WriteControl is safe to call concurrently
+	// with WriteMessage without blocking on cw.mu (prevents Ping head-of-line delay).
+	return cw.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteWait))
+}
+
 func writeWSMessage(cw *connWrap, messageType int, payload []byte) error {
 	if cw == nil || cw.conn == nil {
 		return errors.New("websocket connection not initialized")
+	}
+	if messageType == websocket.PingMessage {
+		return writeWSControlPing(cw)
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
