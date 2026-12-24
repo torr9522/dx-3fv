@@ -157,6 +157,23 @@ const getTunnelDiagnosisTarget = (tunnel: Tunnel) => ({
   targetPort: tunnel.probeTargetPort || DEFAULT_PROBE_TARGET_PORT,
 });
 
+interface NodePortUsageSummary {
+  kind?: string;
+  hasNatPool?: boolean;
+  rangeStart?: number;
+  rangeEnd?: number;
+  total?: number;
+  used?: number;
+  available?: number;
+  excluded?: number;
+  speedtestPort?: number;
+  displayRange?: string;
+  availablePreview?: string;
+  occupiedPreview?: string;
+  sshPorts?: number[];
+  natStatusNotice?: string;
+}
+
 interface Node {
   id: number;
   name: string;
@@ -169,7 +186,57 @@ interface Node {
   serverIpV4?: string;
   serverIpV6?: string;
   extraIPs?: string;
+  speedtestPort?: number;
+  portUsage?: NodePortUsageSummary;
   liveness?: { lastHeartbeat?: number; runtimeState?: string };
+}
+
+function buildIxPortDescription(node?: Node): string {
+  if (!node) {
+    return "留空将自动从 IX 节点可用端口分配；多个业务将共享此固定端口。";
+  }
+  const usage = node.portUsage;
+  const stPort = usage?.speedtestPort || node.speedtestPort || 0;
+  const parts: string[] = [];
+  if (usage?.hasNatPool) {
+    if (usage.natStatusNotice && (usage.available ?? 0) === 0) {
+      return usage.natStatusNotice;
+    }
+    if (usage.displayRange) {
+      parts.push(`可用映射范围：${usage.displayRange}`);
+    }
+    if (typeof usage.available === "number") {
+      if (usage.availablePreview) {
+        parts.push(`当前空闲（${usage.available} 个）：${usage.availablePreview}`);
+      } else {
+        parts.push(`当前空闲：${usage.available} 个`);
+      }
+    }
+    if (usage.occupiedPreview) {
+      parts.push(`已占用：${usage.occupiedPreview}`);
+    }
+    if (stPort > 0) {
+      parts.push(`测速保留：${stPort}`);
+    }
+    if (usage.sshPorts && usage.sshPorts.length > 0) {
+      parts.push(`SSH保留：${usage.sshPorts.join("、")}`);
+    }
+    return `${parts.join("；")}。留空将自动分配空闲映射端口，多个业务共享此固定端口。`;
+  }
+  const rangeText = usage?.displayRange || node.port || "";
+  if (rangeText) {
+    parts.push(`允许端口范围：${rangeText}`);
+  }
+  if (typeof usage?.available === "number") {
+    parts.push(`当前空闲：${usage.available} 个`);
+  }
+  if (stPort > 0) {
+    parts.push(`测速保留：${stPort}`);
+  }
+  if (parts.length > 0) {
+    return `${parts.join("；")}。留空将自动分配并跳过已占用与保留端口。多个业务将共享此 IX 固定端口。`;
+  }
+  return "留空将自动从 IX 节点可用端口分配；多个业务将共享此固定端口。";
 }
 
 interface TunnelForm {
@@ -705,10 +772,21 @@ export default function TunnelPage() {
       newErrors.protocol = `节点 ${tlsRestrictedNodeNames.join("、")} 已禁止使用 TLS 类业务转发协议，请改用 TCP 等非 TLS 协议`;
     }
 
-    if (form.type === 2 && ixPortInput.trim() !== "") {
-      const parsedPort = Number(ixPortInput.trim());
-      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-        newErrors.ixPort = "IX 固定端口必须是 1-65535 之间的整数";
+    if (form.type === 2) {
+      const selectedIxId = form.outNodeId?.[0]?.nodeId;
+      const selectedIx = nodes.find((n) => n.id === selectedIxId);
+      const stPort = selectedIx?.portUsage?.speedtestPort || selectedIx?.speedtestPort || 0;
+      if (ixPortInput.trim() !== "") {
+        const parsedPort = Number(ixPortInput.trim());
+        if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          newErrors.ixPort = "IX 固定端口必须是 1-65535 之间的整数";
+        } else if (stPort > 0 && parsedPort === stPort && !isEdit) {
+          newErrors.ixPort = `端口 ${parsedPort} 已被当前主机设为测速专用端口，请选择其他端口`;
+        } else if (selectedIx?.portUsage?.sshPorts?.includes(parsedPort) && !isEdit) {
+          newErrors.ixPort = `端口 ${parsedPort} 为当前主机 SSH 管理保留端口，不可用作隧道端口`;
+        }
+      } else if (!isEdit && selectedIx?.portUsage?.hasNatPool && (selectedIx.portUsage.available ?? 0) === 0) {
+        newErrors.ixPort = selectedIx.portUsage.natStatusNotice || "当前 IX 没有符合条件的可用映射端口";
       }
     }
 
@@ -2519,11 +2597,7 @@ export default function TunnelPage() {
 
                           {/* 4. IX 固定端口（可手填或留空自动分配） */}
                           <Input
-                            description={
-                              selectedIxNode?.port
-                                ? `允许端口范围：${selectedIxNode.port}；留空将自动分配并跳过已占用与保留端口。多个业务将共享此 IX 固定端口。`
-                                : "留空将自动从 IX 节点可用端口分配；多个业务将共享此固定端口。"
-                            }
+                            description={buildIxPortDescription(selectedIxNode)}
                             errorMessage={errors.ixPort}
                             isDisabled={structureLocked}
                             isInvalid={!!errors.ixPort}
