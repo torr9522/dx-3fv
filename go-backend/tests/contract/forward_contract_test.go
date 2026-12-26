@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"go-backend/internal/store/repo"
+
 	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
 )
@@ -1135,6 +1137,7 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 	})
 	defer stopNode()
 	waitNodeStatus(t, repo, nodeID, 1)
+	waitNodeRuntimeReady(t, repo, nodeID)
 
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/create", bytes.NewReader(createBody))
 	createReq.Header.Set("Authorization", adminToken)
@@ -1670,4 +1673,17 @@ func TestNonAdminCannotSetSpeedIdOrPort(t *testing.T) {
 		router.ServeHTTP(res, req)
 		assertCode(t, res, 0)
 	})
+}
+
+func waitNodeRuntimeReady(t *testing.T, r *repo.Repository, nodeID int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var state string
+		if err := r.DB().Raw(`SELECT runtime_state FROM node_liveness WHERE node_id = ?`, nodeID).Scan(&state).Error; err == nil && state == "running" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for node %d initial onNodeOnline runtime_state=running", nodeID)
 }
