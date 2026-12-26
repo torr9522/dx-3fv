@@ -179,7 +179,10 @@ func (r *Repository) ResolveNodeAllocatablePortsTx(tx *gorm.DB, nodeID int64, op
 	}
 	var orphanNATResources int64
 	if len(allNATPools) == 0 {
-		if err := tx.Model(&model.IXPortResource{}).Where("node_id = ? AND pool_id > 0 AND excluded = ?", nodeID, false).Count(&orphanNATResources).Error; err != nil {
+		// Only count resources as orphan NAT residue when they do NOT belong to a valid kind='full' pool on the same node.
+		if err := tx.Model(&model.IXPortResource{}).
+			Where("node_id = ? AND pool_id > 0 AND excluded = ? AND pool_id NOT IN (SELECT id FROM ix_port_pool WHERE node_id = ? AND LOWER(TRIM(kind)) = ?)", nodeID, false, nodeID, IXPoolKindFull).
+			Count(&orphanNATResources).Error; err != nil {
 			return nil, err
 		}
 	}
