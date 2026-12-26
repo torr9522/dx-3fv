@@ -44,6 +44,8 @@ type Handler struct {
 	tunnelLifecycleLocks  map[int64]*tunnelLifecycleLock
 	forwardLifecycleMu    sync.Mutex
 	forwardLifecycleLocks map[int64]*forwardLifecycleLock
+	ixRouteLifecycleMu    sync.Mutex
+	ixRouteLifecycleLocks map[int64]*ixRouteLifecycleLock
 
 	peerResourceMu sync.Mutex
 	captchaMu      sync.Mutex

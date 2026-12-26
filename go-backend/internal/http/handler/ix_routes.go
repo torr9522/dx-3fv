@@ -496,6 +496,8 @@ func (h *Handler) ixRouteUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(500, err.Error()))
 		return
 	}
+	unlockRoute := h.lockIXRouteLifecycle(request.ID)
+	defer unlockRoute()
 	request.LandingHost = strings.Trim(strings.TrimSpace(request.LandingHost), "[]")
 	current, err := h.repo.GetIXRoute(request.ID)
 	if err != nil || current == nil {
@@ -745,7 +747,7 @@ func (h *Handler) cleanupFailedIXRoute(routeID int64, cause error) {
 	for _, ownerType := range []string{ixRouteOwnerEntry, ixRouteOwnerIX} {
 		_ = h.repo.RequestIXPortLeaseRelease(ownerType, routeID)
 	}
-	_ = h.reconcileIXRoute(routeID)
+	_ = h.reconcileIXRouteLocked(routeID)
 }
 
 func (h *Handler) releaseIXRouteLeasesWithoutRuntime(routeID int64) {
@@ -905,6 +907,12 @@ func (e *ixRouteReconcileError) Error() string { return e.role + ": " + e.err.Er
 func (e *ixRouteReconcileError) Unwrap() error { return e.err }
 
 func (h *Handler) reconcileIXRoute(routeID int64) error {
+	unlock := h.lockIXRouteLifecycle(routeID)
+	defer unlock()
+	return h.reconcileIXRouteLocked(routeID)
+}
+
+func (h *Handler) reconcileIXRouteLocked(routeID int64) error {
 	migration, migrationErr := h.repo.GetActiveIXRouteMigration(routeID)
 	if migrationErr != nil {
 		return migrationErr
@@ -1068,6 +1076,8 @@ func (h *Handler) reconcileIXRoutesOnNode(nodeID int64) error {
 }
 
 func (h *Handler) setIXRouteDesired(id int64, desired string) error {
+	unlock := h.lockIXRouteLifecycle(id)
+	defer unlock()
 	route, err := h.repo.GetIXRoute(id)
 	if err != nil || route == nil {
 		return errors.New("多端口业务不存在")
@@ -1088,7 +1098,7 @@ func (h *Handler) setIXRouteDesired(id int64, desired string) error {
 			}
 		}
 	}
-	return h.reconcileIXRoute(id)
+	return h.reconcileIXRouteLocked(id)
 }
 
 func (h *Handler) ixRouteMutation(w http.ResponseWriter, r *http.Request, desired string) {

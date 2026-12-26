@@ -2319,11 +2319,7 @@ func (h *Handler) redeployTunnelAndForwardsLocked(tunnelID int64) error {
 		return err
 	}
 	for i := range forwards {
-		if forwards[i].Status != 1 {
-			_ = h.controlForwardServices(&forwards[i], "PauseService", true)
-			continue
-		}
-		if err := h.syncForwardServices(&forwards[i], "UpdateService", true); err != nil {
+		if err := h.redeploySingleForwardLocked(forwards[i].ID); err != nil {
 			return err
 		}
 	}

@@ -695,17 +695,20 @@ func (h *Handler) redeployLocalNodeRuntimeWithReason(nodeID int64) (bool, string
 		return false, fmt.Sprintf("读取转发列表失败: %v", err)
 	}
 
-	// First pass: deploy everything
+	// First pass: deploy tunnels (which also sync their member forwards under per-forward lifecycle locks)
 	tunnelFailed := make(map[int64]struct{})
+	tunnelSynced := make(map[int64]struct{})
 	for _, tunnelID := range tunnelIDs {
 		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
 			tunnelFailed[tunnelID] = struct{}{}
 			reasons = append(reasons, fmt.Sprintf("隧道 #%d 同步失败: %v", tunnelID, err))
 			log.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v", tunnelID, nodeID, err)
+		} else {
+			tunnelSynced[tunnelID] = struct{}{}
 		}
 	}
 
-	// Collect forwards that failed independently (not skipped due to tunnel failure)
+	// Collect forwards that failed independently (skip tunnels already synced or failed in this pass)
 	var failedForwards []failedForward
 
 	for _, forwardID := range forwardIDs {
@@ -713,16 +716,15 @@ func (h *Handler) redeployLocalNodeRuntimeWithReason(nodeID int64) (bool, string
 		if getErr != nil || forward == nil {
 			continue
 		}
-		if _, skipped := tunnelFailed[forward.TunnelID]; skipped {
-			continue
+		if forward.TunnelID > 0 {
+			if _, done := tunnelSynced[forward.TunnelID]; done {
+				continue
+			}
+			if _, skipped := tunnelFailed[forward.TunnelID]; skipped {
+				continue
+			}
 		}
-		if forward.Status != 1 {
-			// Never resurrect paused or traffic-limit-paused forwards on Agent reconnect;
-			// best-effort pause in case the Agent still had an active listener locally.
-			_ = h.controlForwardServices(forward, "PauseService", true)
-			continue
-		}
-		if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {
+		if err := h.redeploySingleForwardLocked(forwardID); err != nil {
 			failedForwards = append(failedForwards, failedForward{id: forwardID, forward: forward, err: err})
 			log.Printf("post-upgrade redeploy: forward %d failed on node %d: %v", forwardID, nodeID, err)
 		}
@@ -791,7 +793,7 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 				stillFailed = append(stillFailed, ff) // Tunnel still failed, skip forward
 				continue
 			}
-			if err := h.syncForwardServices(ff.forward, "UpdateService", true); err == nil {
+			if err := h.redeploySingleForwardLocked(ff.id); err == nil {
 				fmt.Printf("post-upgrade redeploy retry: forward %d succeeded on node %d (attempt %d)\n", ff.id, nodeID, attempt)
 			} else if !isRetryableError(err) {
 				permanentFailure = true // Keep reconciliation pending for a later reconnect.
@@ -844,4 +846,24 @@ func summarizeJoinedError(err error) string {
 		}
 	}
 	return strings.Join(parts, "；")
+}
+
+// redeploySingleForwardLocked acquires the per-forward lifecycle lock and re-reads
+// the latest DB state so reconnect reconciliation and backoff retries can never
+// overwrite a newer live edit or resurrect a paused/deleted forward.
+func (h *Handler) redeploySingleForwardLocked(forwardID int64) error {
+	if h == nil || forwardID <= 0 {
+		return nil
+	}
+	unlock := h.lockForwardLifecycle(forwardID)
+	defer unlock()
+	forward, err := h.getForwardRecord(forwardID)
+	if err != nil || forward == nil {
+		return nil // Deleted before redeploy ran; never resurrect.
+	}
+	if forward.Status != 1 {
+		_ = h.controlForwardServices(forward, "PauseService", true)
+		return nil
+	}
+	return h.syncForwardServices(forward, "UpdateService", true)
 }
