@@ -789,9 +789,11 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 		// Retry failed forwards
 		var stillFailed []failedForward
 		for _, ff := range failedForwards {
-			if _, skipped := tunnelFailed[ff.forward.TunnelID]; skipped {
-				stillFailed = append(stillFailed, ff) // Tunnel still failed, skip forward
-				continue
+			if ff.forward != nil {
+				if _, skipped := tunnelFailed[ff.forward.TunnelID]; skipped {
+					stillFailed = append(stillFailed, ff) // Tunnel still failed, skip forward
+					continue
+				}
 			}
 			if err := h.redeploySingleForwardLocked(ff.id); err == nil {
 				fmt.Printf("post-upgrade redeploy retry: forward %d succeeded on node %d (attempt %d)\n", ff.id, nodeID, attempt)
@@ -863,28 +865,40 @@ func (h *Handler) redeploySingleForwardLocked(forwardID int64) error {
 	}
 	if forward.Status != 1 {
 		_ = h.controlForwardServices(forward, "PauseService", true)
+		h.cleanupObsoleteForwardProtocolServices(forward)
 		return nil
 	}
 	if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {
 		return err
 	}
-	// Self-heal stale opposite-protocol services on reconnect/upgrade (e.g. rogue _udp left by v2.0.4 DX3FV-R27-01).
+	h.cleanupObsoleteForwardProtocolServices(forward)
+	return nil
+}
+
+// cleanupObsoleteForwardProtocolServices removes ONLY the exact opposite-protocol GOST service
+// owned by this forward (<forwardID>_<userID>_<userTunnelID>_{udp,tcp}) when the forward is
+// single-protocol ("tcp" or "udp"). Never matches by port number or fuzzy name, never affects
+// tcp+udp forwards, and is best-effort/idempotent.
+func (h *Handler) cleanupObsoleteForwardProtocolServices(forward *forwardRecord) {
+	if h == nil || forward == nil || forward.ID <= 0 {
+		return
+	}
 	proto := strings.ToLower(strings.TrimSpace(forward.Protocol))
-	if proto == "tcp" || proto == "udp" {
-		obsoleteSuffix := "_udp"
-		if proto == "udp" {
-			obsoleteSuffix = "_tcp"
-		}
-		var utID int64
-		if forward.TunnelID > 0 {
-			utID, _, _, _ = h.resolveUserTunnelAndLimiter(forward.UserID, forward.TunnelID)
-		}
-		svcBase := buildForwardServiceBaseWithResolvedUserTunnel(forward.ID, forward.UserID, utID)
-		if ports, pErr := h.listForwardPorts(forward.ID); pErr == nil {
-			for _, fp := range ports {
-				_, _ = h.sendNodeCommand(fp.NodeID, "DeleteService", map[string]interface{}{"services": []string{svcBase + obsoleteSuffix}}, false, true)
-			}
+	if proto != "tcp" && proto != "udp" {
+		return
+	}
+	obsoleteSuffix := "_udp"
+	if proto == "udp" {
+		obsoleteSuffix = "_tcp"
+	}
+	var utID int64
+	if forward.TunnelID > 0 {
+		utID, _, _, _ = h.resolveUserTunnelAndLimiter(forward.UserID, forward.TunnelID)
+	}
+	svcBase := buildForwardServiceBaseWithResolvedUserTunnel(forward.ID, forward.UserID, utID)
+	if ports, pErr := h.listForwardPorts(forward.ID); pErr == nil {
+		for _, fp := range ports {
+			_, _ = h.sendNodeCommand(fp.NodeID, "DeleteService", map[string]interface{}{"services": []string{svcBase + obsoleteSuffix}}, false, true)
 		}
 	}
-	return nil
 }

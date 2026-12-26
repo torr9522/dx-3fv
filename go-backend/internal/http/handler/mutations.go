@@ -3412,6 +3412,7 @@ func (h *Handler) resumeForwardServices(forward *forwardRecord) error {
 		}
 		return err
 	}
+	h.cleanupObsoleteForwardProtocolServices(&resumed)
 	return nil
 }
 
