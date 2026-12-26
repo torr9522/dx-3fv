@@ -315,6 +315,13 @@ func (r *Repository) DeleteIXPortPool(poolID int64) error {
 				return fmt.Errorf("该端口池内仍包含保留/排除端口 %d（%s），请先取消保留或删除该端口后再删除端口池", res.PublicPort, note)
 			}
 		}
+		// 3b. Persist NAT-managed identity before deleting a NAT pool (even for historical pre-v2.0.5 nodes)
+		// so deleting the last NAT pool allows clean pool recreation or full node deletion without silently falling back to node.Port.
+		if strings.EqualFold(strings.TrimSpace(pool.Kind), IXPoolKindNAT) {
+			if err := r.markNodeNATManagedTx(tx, pool.NodeID, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+		}
 		// 4. Cleanly delete idle resources, released historical leases, and the pool itself (zero orphans).
 		if err := tx.Where("pool_id = ? AND state = ?", pool.ID, "released").Delete(&model.IXPortLease{}).Error; err != nil {
 			return err

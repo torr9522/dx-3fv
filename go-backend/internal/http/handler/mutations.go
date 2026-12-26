@@ -650,6 +650,9 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return
 		}
+		if requestedRole != repo.NodeRoleIX {
+			_ = h.repo.ClearNodeNATManaged(id, now)
+		}
 	}
 	h.setCachedNodeRole(id, effectiveRole)
 	if err := h.persistNodeSSHConfig(id, req, forwardMode, now, true); err != nil {

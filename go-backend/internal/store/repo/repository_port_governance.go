@@ -187,9 +187,14 @@ func (r *Repository) ResolveNodeAllocatablePortsTx(tx *gorm.DB, nodeID int64, op
 		}
 	}
 
+	natManaged, err := r.isNodeNATManagedTx(tx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+
 	res := &NodePortResolution{
 		Node:          node,
-		HasAnyNATPool: len(allNATPools) > 0 || orphanNATResources > 0,
+		HasAnyNATPool: len(allNATPools) > 0 || orphanNATResources > 0 || natManaged,
 		SSHReserved:   sshPorts,
 		AllowedSet:    make(map[int]bool),
 		AvailableSet:  make(map[int]bool),
@@ -213,6 +218,8 @@ func (r *Repository) ResolveNodeAllocatablePortsTx(tx *gorm.DB, nodeID int64, op
 		if len(activePoolIDs) == 0 {
 			if len(allNATPools) == 0 && orphanNATResources > 0 {
 				res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）存在未归属有效端口池的 NAT 映射残留，已阻止回退至通用端口范围，请先核查 IX 端口池配置", node.Name)
+			} else if len(allNATPools) == 0 && natManaged {
+				res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）已启用 NAT 端口池模式，但当前暂无有效 NAT 端口池，已禁止回退至主机通用端口范围；请重新创建 NAT 端口池，或在无业务依赖时删除该主机或切换角色", node.Name)
 			} else {
 				res.NATStatusNotice = fmt.Sprintf("当前 IX 节点（%s）已配置 NAT 端口池但全部处于停用状态，没有符合条件的可用映射端口", node.Name)
 			}

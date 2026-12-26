@@ -103,7 +103,17 @@ func (r *Repository) CreateIXPortPool(pool *model.IXPortPool) error {
 	if pool.Status == 0 {
 		pool.Status = 1
 	}
-	return r.db.Create(pool).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(pool).Error; err != nil {
+			return err
+		}
+		if pool.Kind == IXPoolKindNAT {
+			if err := r.markNodeNATManagedTx(tx, pool.NodeID, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) GetIXPortPool(id int64) (*model.IXPortPool, error) {

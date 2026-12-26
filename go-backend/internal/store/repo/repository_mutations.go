@@ -414,6 +414,12 @@ func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.FederationTunnelBinding{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ? AND state = ?", nodeID, "released").Delete(&model.IXPortLease{}).Error; err != nil {
+			return err
+		}
+		if err := r.clearNodeNATManagedTx(tx, nodeID, time.Now().UnixMilli()); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", nodeID).Delete(&model.Node{}).Error
 	})
 }
