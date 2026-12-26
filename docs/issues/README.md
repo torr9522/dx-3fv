@@ -9,3 +9,5 @@
   - [DX3FV-0279-native-upgrade-prestop-hardening.md](./DX3FV-0279-native-upgrade-prestop-hardening.md) — 原生升级与回退脚本停服前预检（包结构、架构、磁盘空间）与 `FLUX_VERSION` 安全写入。
 - **`v2.0.3` 完整变更与缺陷总账 (`DX3FV-0280` – `DX3FV-0286`)**：
   - [DX3FV-0280-to-0286-v2.0.3-ledger.md](./DX3FV-0280-to-0286-v2.0.3-ledger.md) — 落地主机角色、单二进制 Agent 轻量模式、6 组合测速、模式防降级与安装防覆盖、空端口范围保护、`1280×720` 响应式修复与隧道元数据更新认证守卫。
+
+- [DX3FV-R26-to-R28-v2.0.5-ledger.md](./DX3FV-R26-to-R28-v2.0.5-ledger.md)：Round 26–28 缺陷与 `v2.0.5` 工程加固总账。

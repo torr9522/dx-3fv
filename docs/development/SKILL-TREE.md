@@ -160,3 +160,10 @@
 - **Round 25 预发布加固补充 (`DX3FV-R25-01`–`03`)**：自定义 SSH 端口（`node_ssh_config.port`）在单端口、共享隧道、多端口与测速端口全路径受保护；`pool_id > 0 AND excluded = false` 的孤儿 NAT 资源残留触发 fail-closed（不影响独立排除行及纯公网 IX）；共享隧道创建前置获取 `LockPortNodesTx` 消除多窗口最后空闲端口并发竞态。
 - **非对称 NAT 支持边界**：多端口转发 (`ix_route`) 完整支持非对称 NAT 转发（入口拨公网映射端口、IX 监听内网端口）；共享隧道与测速专用端口仅允许同口 NAT（拒绝非对称映射并做双端占位保护）。
 - **混合版本 Agent 兼容与真实浏览器验收方法**：发版前必须在完全断外网隔离 NetNS（`nft` 阻断测试网段外发）中以真实历史二进制组合（`v2.0.1 normal + v2.0.3 normal + v2.0.3 landing`）执行双窗口 Playwright 真人点击、并发抢口、运行中编辑与 4 类故障归因回归；Release 资产 `install.sh` 必须严格取自 `scripts/agent-install.sh`。
+
+
+## 25. v2.0.5 并发生命周期锁、NAT 身份纵深防护与纯 TCP 历史 UDP 安全自愈（Round 26–28）
+- **单向生命周期锁图**：`TunnelLock -> ForwardLock`（严格单向，禁止反向获取），`IXRouteLock` 独立；锁表采用引用计数自动删除（100 轮压测 0 泄漏）；严禁在持有 SQLite 写事务时调用 WebSocket `SendMsg`。
+- **Scheme C 持久化 NAT 身份**：`go-backend/internal/store/repo/repository_nat_identity.go` 通过 `vite_config["ix_nat_managed_node_ids"]` 持久化 NAT 主机身份（零 Schema 变更）；受 `config_policy.go:systemManagedConfigKeys` 保护阻止设置接口覆写；事务内 `lockNATManagedConfigRowTx` 先写占锁再读改写消除并发丢更新；JSON 损坏严格 fail-closed；`CreateNode` / `DeleteNode` 自动清理；公网 IX 恢复路径为角色切换（`ix -> entry -> ix`）或删除重建主机。
+- **纯 TCP 历史 UDP 安全清理**：`go-backend/internal/http/handler/upgrade.go:cleanupObsoleteForwardProtocolServices` 严格按精确服务名 `<forwardID>_<userID>_<userTunnelID>_{udp,tcp}` 执行清理（绝不按端口或模糊前缀删除），覆盖活跃重连、暂停态重连与 `resumeForwardServices` 恢复三路径。
+- **发版与维护校验**：发版前必须执行 `scripts/check-release-docs.sh`、全包 `go test ./...`、`-race`、`pnpm run build`、敏感信息扫描及公开制品重新下载后的独立安装/升级/回退验证。

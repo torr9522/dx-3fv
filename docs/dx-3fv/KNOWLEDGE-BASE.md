@@ -210,3 +210,18 @@ flowchart LR
    - 补齐单端口与多端口路径的自定义 SSH 端口保护、孤儿 NAT 映射残留 fail-closed 防回退以及共享隧道创建前置 `LockPortNodesTx` 事务锁。
    - 明确非对称 NAT 支持边界：多端口支持完整非对称转发；共享隧道与测速仅支持同口 NAT 并对双端端口防重。
    - 在严格断外网隔离 NetNS 中使用真实混合版本二进制（`2× v2.0.1 normal + 3× v2.0.3 normal + 7× v2.0.3 landing`）验证全链路兼容，确认生产仅需升级 Panel、无需重启任何 Agent、Schema 保持 `21`。
+
+
+---
+
+## 十四、v2.0.5 稳定维护加固：生命周期锁、NAT 身份三层防护与纯 TCP 监听自愈
+
+1. **前置全池测速口与 NAT 身份持久化 (`DX3FV-R26-01`, `DX3FV-R26-02`, `DX3FV-R27B-01/02`)**：
+   - `repository_port_governance.go` 排除同节点合法 `full` 池，普通公网前置入口可正常配置测速专用端口。
+   - `repository_nat_identity.go` 在 `vite_config["ix_nat_managed_node_ids"]` 持久化 NAT 节点 ID，受 `systemManagedConfigKeys` 保护、通过 `lockNATManagedConfigRowTx` 序列化并发写入、损坏 JSON fail-closed、`CreateNode`/`DeleteNode` 清理残留；删除最后 NAT 池后依然拒绝未登记端口。
+2. **重连竞态隔离与防旧快照覆写 (`DX3FV-R26-CI-01`)**：
+   - 单向 `TunnelLock -> ForwardLock` 与独立 `IXRouteLock` 串行化节点重连与在线写操作，重试强制重读最新数据库记录并补齐 `retryFailedRedeploys` 空指针防护，彻底杜绝双发 `UpdateService`、旧落地覆盖新编辑及已停删业务复活。
+3. **纯 TCP 协议恢复与暂停/恢复 UDP 自愈 (`DX3FV-R27-01`, `DX3FV-R27B-03`)**：
+   - `ListForwardsByTunnelTx` / `ListActiveForwardsByNode` 完整映射 `protocol` 与 `page_group_id`；`cleanupObsoleteForwardProtocolServices` 仅按精确服务名删除反向残留监听，覆盖活跃重连、暂停重连与恢复，零误伤合法 UDP 与跨实例服务。
+4. **必须长期保留的技术红线**：
+   - 广州入口业务端口 `> 10000`（自动分配与手工输入同步校验）；IX 端口由实际资源决定；禁止仅凭节点名称猜测 NAT/公网身份；业务/分组/真实隧道三层生命周期独立；落地角色严禁参与转发；不新增无必要后台任务、不恢复外部测速与废弃换机逻辑。

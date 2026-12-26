@@ -4,6 +4,25 @@ All notable changes to DX-3FV are documented in this file.
 
 > 版本发布制度（自 Round 16 起永久生效）：正式版本直接发布 Official Release，不再创建新的公开 RC / Beta / Alpha / Prerelease，版本号严格十进位递增（`v2.0.1 -> v2.0.2 -> ... -> v2.0.9 -> v2.1.0`）。
 
+## [v2.0.5] - 2026-12-26
+
+### 修复与加固
+- **前置入口全端口池测速端口误拦截修复 (`DX3FV-R26-02`)**：孤儿 NAT 检测排除同节点合法 `full` 入口端口池资源，普通公网前置可正常配置并持久化测速专用端口，同时保持入口业务端口 `> 10000` 强校验。
+- **NAT 节点身份持久化与三层纵深防护 (`DX3FV-R26-01`, `DX3FV-R27B-01`, `DX3FV-R27B-02`)**：在 `vite_config["ix_nat_managed_node_ids"]` 持久化 NAT 主机身份（零 Schema 变更、无删主机外键死锁），将其加入 `systemManagedConfigKeys` 防止系统设置覆写，使用 SQLite 写优先事务锁防并发丢更新，损坏 JSON 严格 fail-closed，并在 `CreateNode` / `DeleteNode` 自动清理对应节点标记；公网 IX 可通过角色切换（`ix -> entry -> ix`）或删除重建恢复。
+- **Agent 重连生命周期锁与防旧快照覆写 (`DX3FV-R26-CI-01`)**：以单向生命周期锁（`TunnelLock -> ForwardLock`、独立 `IXRouteLock`，引用计数 0 泄漏）串行化重连下发与在线编辑/暂停/删除，消除重连重复 `UpdateService` 与旧重试快照覆盖最新配置/复活已停删业务；补齐 `retryFailedRedeploys` 空指针防护。
+- **纯 TCP 业务重连与暂停/恢复历史 UDP 监听安全自愈 (`DX3FV-R27-01`, `DX3FV-R27B-03`)**：补齐 `ListForwardsByTunnelTx` / `ListActiveForwardsByNode` 的 `Protocol` 与 `PageGroupID` 映射，抽离按精确服务名归属删除的 `cleanupObsoleteForwardProtocolServices`，覆盖活跃重连、暂停重连与恢复三路径，绝不误伤合规 UDP 或跨实例服务。
+- **安装文档与发版校验 (`DX3FV-R26-DOC-01`)**：补充极简 Debian 12 预装 `curl` 前置说明，新增 `scripts/check-release-docs.sh`。
+
+### 兼容性说明
+- 数据库 Schema 保持 **`21`**（无需迁移）；`go-gost/` 功能源码 **0 行改动**，现有生产 `v2.0.1` / `v2.0.2` / `v2.0.3` / `v2.0.4` Agent 无需升级或重启，支持 `v2.0.4 <-> v2.0.5` 无损升降级与回退。
+
+## [v2.0.4] - 2026-12-24
+
+### 修复与加固
+- **端口资源统一治理 (`DX3FV-R23-01`–`07`, `DX3FV-R25-01`–`03`)**：统一共享隧道自动/手动端口、多端口、离散 NAT 池、低位 NAT 池、SSH 保留端口与测速专用端口防冲突；消除测速口配置持 SQLite 写锁执行 `PortProbe` 阻塞；孤儿 NAT 映射残留 fail-closed；共享隧道创建前置 `LockPortNodesTx`。
+- **业务监控故障归因修正 (`DX3FV-R23-08`)**：精确区分前置离线、IX 离线、双端离线与管理连接异常。
+- **Panel 侧控制通道心跳加固 (`DX3FV-R23-09`)**：保持 `15s/45s` 兼容既有 Agent，引入单调时钟、`WriteControl` 与 `<=3s` 有界 Singleflight 按需 Ping 复核。
+
 ## [v2.0.3] - 2026-12-23
 
 ### 新增功能

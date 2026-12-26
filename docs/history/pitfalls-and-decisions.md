@@ -85,3 +85,7 @@
 46. **孤儿 NAT 残留判定必须区分真实映射资源与独立排除行 (`DX3FV-R25-02`)**：若对所有 `ix_port_resource` 一刀切 fail-closed，会误伤独立手工排除端口（`excluded = true`）；准确条件为 `pool_id > 0 AND excluded = false`，既堵住 NAT 池异常缺失后的宽泛回退，又保持独立排除端口与纯公网 IX 兼容。
 47. **共享隧道创建必须在读取占用端口前先升级为 SQLite 写锁 (`DX3FV-R25-03`)**：SQLite WAL 下 `BEGIN DEFERRED` 若先读后写，高并发抢占最后一个离散空闲端口时存在竞态；在 `prepareTunnelCreateState` 内读取前调用 `LockPortNodesTx` 可从事务边界彻底序列化并发申请。
 48. **GitHub Release 资产 `install.sh` 必须严格校验来源于 `scripts/agent-install.sh`**：Panel 一键安装脚本位于 `scripts/install.sh`，而 Agent 下载入口指向 Release 中的 `install.sh`；发版门禁强制比对 `sha256(release/install.sh) == sha256(scripts/agent-install.sh)` 并检查所有 SHA256 严格为 64 位小写十六进制。
+
+34. **NAT 主机身份必须持久化且受系统配置白名单与写锁保护（Round 27 / 27B，`DX3FV-R26-01`, `DX3FV-R27B-01/02`）**：禁止在删除最后 NAT 池时用外键锁死删除路径，也禁止静默回落为公网 IX；统一存入 `vite_config["ix_nat_managed_node_ids"]`、列入 `systemManagedConfigKeys`、事务内先写占锁再读改写、损坏 JSON fail-closed、公网 IX 通过角色切换（`ix -> entry -> ix`）或删除重建恢复。
+35. **生命周期锁必须严格单向且短事务隔离（Round 27 / 27B，`DX3FV-R26-CI-01`）**：仅允许 `TunnelLock -> ForwardLock` 与独立 `IXRouteLock`，严禁持 SQLite 写事务等待 WebSocket ACK，所有重试路径必须强制重读最新数据库状态以防旧快照覆写或复活已停删业务。
+36. **纯 TCP 清理历史 UDP 监听必须严格精确服务名归属（Round 27 / 27B，`DX3FV-R27-01`, `DX3FV-R27B-03`）**：仅删除 `<forwardID>_<userID>_<userTunnelID>_{udp,tcp}`，严禁按端口号或模糊前缀清理，且必须同时覆盖活跃重连、暂停态重连与用户点击恢复。

@@ -60,3 +60,5 @@ Issue 和 Release Notes 的原始结论。
   - 业务监控故障归因修正（`DX3FV-R23-08`）：精确区分前置离线、IX 离线、双端离线与控制通道异常。
   - Panel 侧 WebSocket 心跳加固（`DX3FV-R23-09`）：维持 `15s/45s`，新增单调时钟、`WriteControl`、分离 `lastRecv`/`lastPong` 与 `<=3s` Singleflight 按需 Ping 复核，兼容既有 `v2.0.1`–`v2.0.3` 混合版本 Agent。
 - **发布说明**：[docs/release/release-notes-v2.0.4.md](../release/release-notes-v2.0.4.md)
+
+- **`v2.0.5`（2026-12-26，Official Release）**：修复前置全端口池误阻测速口（`DX3FV-R26-02`）、Scheme C 持久化 NAT 身份及三层纵深防护（`DX3FV-R26-01`, `DX3FV-R27B-01/02`）、Agent 重连生命周期锁与防过期快照覆写（`DX3FV-R26-CI-01`）、活跃与暂停态纯 TCP 历史 UDP 监听安全自愈（`DX3FV-R27-01`, `DX3FV-R27B-03`）及极简系统安装说明（`DX3FV-R26-DOC-01`）。Schema 保持 `21`，`go-gost/` 功能源码 0 改动，生产所有既有 Agent 保持不动。
