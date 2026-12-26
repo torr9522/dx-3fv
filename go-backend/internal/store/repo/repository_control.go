@@ -57,6 +57,8 @@ func (r *Repository) ListForwardsByTunnelTx(tx *gorm.DB, tunnelID int64) ([]mode
 			UserName:             f.CurrentUserName,
 			Name:                 f.Name,
 			TunnelID:             f.TunnelID,
+			PageGroupID:          f.PageGroupID,
+			Protocol:             f.Protocol,
 			RemoteAddr:           f.RemoteAddr,
 			Strategy:             f.Strategy,
 			Status:               f.Status,

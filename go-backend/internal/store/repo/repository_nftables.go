@@ -214,6 +214,8 @@ func (r *Repository) ListActiveForwardsByNode(nodeID int64) ([]model.ForwardReco
 			UserName:             f.UserName,
 			Name:                 f.Name,
 			TunnelID:             f.TunnelID,
+			PageGroupID:          f.PageGroupID,
+			Protocol:             f.Protocol,
 			RemoteAddr:           f.RemoteAddr,
 			Strategy:             f.Strategy,
 			Status:               f.Status,
