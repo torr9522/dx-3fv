@@ -284,7 +284,18 @@ func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serve
 		RemoteToken:   nullStringFromInterface(remoteToken),
 		RemoteConfig:  nullStringFromInterface(remoteConfig),
 	}
-	return r.db.Create(&node).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&node).Error; err != nil {
+			return err
+		}
+		if node.ID > 0 {
+			// Guard against stale NAT identity inheritance if an external/historical DB ever reuses a deleted node ID.
+			if managed, mErr := r.isNodeNATManagedTx(tx, node.ID); mErr == nil && managed {
+				_ = r.clearNodeNATManagedTx(tx, node.ID, now)
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) GetNodeStatusFields(nodeID int64) (status, httpFlag, tlsFlag, socksFlag int, err error) {

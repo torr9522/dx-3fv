@@ -2,6 +2,7 @@ package repo
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -11,6 +12,25 @@ import (
 )
 
 const ixNATManagedNodeIDsConfigKey = "ix_nat_managed_node_ids"
+
+// lockNATManagedConfigRowTx upgrades a deferred SQLite transaction to a write transaction
+// BEFORE reading vite_config so concurrent multi-host mark/clear operations cannot suffer
+// read-modify-write lost updates, while staying 100% atomic with enclosing tx rollbacks.
+func (r *Repository) lockNATManagedConfigRowTx(tx *gorm.DB, now int64) error {
+	if tx == nil {
+		return nil
+	}
+	seed := model.ViteConfig{Name: ixNATManagedNodeIDsConfigKey, Value: "[]", Time: now}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "name"}},
+		DoNothing: true,
+	}).Create(&seed).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.ViteConfig{}).
+		Where("name = ?", ixNATManagedNodeIDsConfigKey).
+		Update("time", now).Error
+}
 
 func (r *Repository) loadNATManagedNodeIDSetTx(tx *gorm.DB) (map[int64]bool, error) {
 	set := make(map[int64]bool)
@@ -31,7 +51,9 @@ func (r *Repository) loadNATManagedNodeIDSetTx(tx *gorm.DB) (map[int64]bool, err
 	}
 	var ids []int64
 	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		return set, nil
+		// Fail-closed: never silently treat corrupted NAT identity config as empty (which would
+		// fail-open to generic node.Port or wipe other hosts on the next write).
+		return nil, fmt.Errorf("NAT 节点身份配置（%s）格式损坏，已阻止回退与覆盖，请核查数据库 vite_config: %w", ixNATManagedNodeIDsConfigKey, err)
 	}
 	for _, id := range ids {
 		if id > 0 {
@@ -78,6 +100,9 @@ func (r *Repository) markNodeNATManagedTx(tx *gorm.DB, nodeID int64, now int64) 
 	if nodeID <= 0 || tx == nil {
 		return nil
 	}
+	if err := r.lockNATManagedConfigRowTx(tx, now); err != nil {
+		return err
+	}
 	set, err := r.loadNATManagedNodeIDSetTx(tx)
 	if err != nil {
 		return err
@@ -92,6 +117,9 @@ func (r *Repository) markNodeNATManagedTx(tx *gorm.DB, nodeID int64, now int64) 
 func (r *Repository) clearNodeNATManagedTx(tx *gorm.DB, nodeID int64, now int64) error {
 	if nodeID <= 0 || tx == nil {
 		return nil
+	}
+	if err := r.lockNATManagedConfigRowTx(tx, now); err != nil {
+		return err
 	}
 	set, err := r.loadNATManagedNodeIDSetTx(tx)
 	if err != nil {

@@ -31,11 +31,12 @@ var sensitiveConfigKeys = map[string]struct{}{
 }
 
 var systemManagedConfigKeys = map[string]struct{}{
-	"license_key":         {},
-	"license_expiry":      {},
-	"license_machine_id":  {},
-	"is_commercial":       {},
-	"machine_fingerprint": {},
+	"license_key":             {},
+	"license_expiry":          {},
+	"license_machine_id":      {},
+	"is_commercial":           {},
+	"machine_fingerprint":     {},
+	"ix_nat_managed_node_ids": {},
 }
 
 func PolicyForConfig(name string) ConfigAccessPolicy {
