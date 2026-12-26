@@ -865,5 +865,26 @@ func (h *Handler) redeploySingleForwardLocked(forwardID int64) error {
 		_ = h.controlForwardServices(forward, "PauseService", true)
 		return nil
 	}
-	return h.syncForwardServices(forward, "UpdateService", true)
+	if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {
+		return err
+	}
+	// Self-heal stale opposite-protocol services on reconnect/upgrade (e.g. rogue _udp left by v2.0.4 DX3FV-R27-01).
+	proto := strings.ToLower(strings.TrimSpace(forward.Protocol))
+	if proto == "tcp" || proto == "udp" {
+		obsoleteSuffix := "_udp"
+		if proto == "udp" {
+			obsoleteSuffix = "_tcp"
+		}
+		var utID int64
+		if forward.TunnelID > 0 {
+			utID, _, _, _ = h.resolveUserTunnelAndLimiter(forward.UserID, forward.TunnelID)
+		}
+		svcBase := buildForwardServiceBaseWithResolvedUserTunnel(forward.ID, forward.UserID, utID)
+		if ports, pErr := h.listForwardPorts(forward.ID); pErr == nil {
+			for _, fp := range ports {
+				_, _ = h.sendNodeCommand(fp.NodeID, "DeleteService", map[string]interface{}{"services": []string{svcBase + obsoleteSuffix}}, false, true)
+			}
+		}
+	}
+	return nil
 }
