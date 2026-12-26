@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 REPOSITORY="torr9522/dx-3fv"
-VERSION="${VERSION:-v2.0.4}"
+VERSION="${VERSION:-v2.0.5}"
 PROXY_ENABLED="${PROXY_ENABLED:-false}"
 PROXY_URL="${PROXY_URL:-}"
 INSTANCE="${DX3FV_AGENT_INSTANCE:-dx-3fv-agent}"
@@ -28,8 +28,8 @@ usage() {
 DX-3FV native Agent installer (Debian/Linux amd64)
 
 Usage:
-  VERSION=v2.0.4 bash install.sh -a <panel-host[:port]> -s <node-secret>
-  bash install.sh --package /path/to/dx-3fv-v2.0.4.tar.gz -a <panel-host[:port]> -s <node-secret>
+  VERSION=v2.0.5 bash install.sh -a <panel-host[:port]> -s <node-secret>
+  bash install.sh --package /path/to/dx-3fv-v2.0.5.tar.gz -a <panel-host[:port]> -s <node-secret>
   bash install.sh --uninstall
 EOF
 }
